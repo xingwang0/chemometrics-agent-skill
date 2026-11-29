@@ -1,6 +1,6 @@
 # research-ml-modeling 运行依赖
 # 实测通过的环境：Python 3.14.7 / numpy 2.5.3 / pandas 3.0.6 / scikit-learn 1.9.1
-# 详见 references/environment.md 与 scripts/selfcheck.py 的「env」组（61 项自检里 18 项是环境探针）。
+# 详见 references/environment.md 与 scripts/selfcheck.py 的「env」组（63 项自检里 18 项是环境探针）。
 # 安装：python -m pip install -r requirements.txt
 
 # --- 必需：缺任何一个都跑不起来 ---

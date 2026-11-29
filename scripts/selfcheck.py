@@ -1499,11 +1499,13 @@ def _dup_cross_group() -> tuple[bool, str]:
                f"同组重复计 0")
 
 
-@check("env", "版本号三方一致：SKILL.md / sml.__version__ / CHANGELOG 最新条目")
+@check("env", "版本号一致：SKILL.md / sml.__version__ / CHANGELOG / package.json / plugin.json")
 def _version_sync() -> tuple[bool, str]:
     """SKILL.md 写到 1.2.8、包内还停在 1.2.5，provenance 就会记录错的版本号。
 
     引用一条 run 时要求「version + 三哈希」，版本号自己都对不上，等于没有溯源。
+    打包/市场元数据（package.json、.claude-plugin/plugin.json）同样要对齐——它们决定
+    插件市场与 npm 包显示哪个版本，停在旧号上用户装到的和文档写的就不是一回事。
     """
     import re
 
@@ -1524,7 +1526,22 @@ def _version_sync() -> tuple[bool, str]:
         return _fail(f"SKILL.md version={skill_ver}，sml.__version__={pkg_ver}（provenance 会记错）")
     if pkg_ver != latest:
         return _fail(f"sml.__version__={pkg_ver}，CHANGELOG 最新条目={latest}")
-    return _ok(f"三方一致：{pkg_ver}")
+
+    # 元数据文件：缺失就跳过（源码分发场景可能没有），存在就必须同名同版本
+    metas: dict[str, str] = {}
+    for rel, key in (("package.json", "version"), (".claude-plugin/plugin.json", "version")):
+        p = root / rel
+        if not p.exists():
+            continue
+        try:
+            metas[rel] = str(json.loads(p.read_text(encoding="utf-8")).get(key, ""))
+        except json.JSONDecodeError as exc:
+            return _fail(f"{rel} 解析失败：{exc}")
+    drift = {k: v for k, v in metas.items() if v != pkg_ver}
+    if drift:
+        return _fail("版本号漂移：" + "；".join(f"{k}={v}" for k, v in drift.items())
+                     + f"（应为 {pkg_ver}）——插件市场/npm 会显示错版本")
+    return _ok(f"五处一致：{pkg_ver}" + (f"（含 {', '.join(metas)}）" if metas else ""))
 
 
 @check("reporting", "分类细则：召回≤0.05 的类别必须被点名（混淆矩阵不能只有 accuracy）")
@@ -1660,6 +1677,82 @@ def _metric_typo_guard() -> tuple[bool, str]:
     cfg["evaluation"]["metrics"] = ["r2", "rmse", "rpd"]
     validate_config(cfg)  # 合法名不得被误拒
     return _ok("'R2'/'RMSE' 均报 E-CFG-047 并给出候选名；回归任务里写分类指标 auc 也被拦；合法名不误拒")
+
+
+# --------------------------------------------------------------------------- #
+# 越界任务告警（1.2.12 新增：时序/多标签能跑完但结论会错，必须在审计里点名）
+# --------------------------------------------------------------------------- #
+@check("scope", "越界任务：单调时间轴必须提示跨时间泄漏；已按时间外推则降为 info")
+def _scope_time_axis() -> tuple[bool, str]:
+    from sml.audit import detect_scope_issues
+
+    rng = np.random.default_rng(0)
+    n = 240
+    ts = pd.DataFrame({"ts": pd.date_range("2021-01-01", periods=n, freq="h"),
+                       "x1": rng.normal(size=n), "x2": rng.normal(size=n),
+                       "y": rng.normal(size=n)})
+    rand_cfg = {"data": {"batch_col": "ts"}, "split": {"strategy": "nested_group"}}
+    ho_cfg = {"data": {"batch_col": "ts"}, "split": {"strategy": "holdout_batch"}}
+    a = detect_scope_issues(ts, rand_cfg, "y")
+    b = detect_scope_issues(ts, ho_cfg, "y")
+    if not any(f.key == "time_axis" and f.level == "warn" for f in a):
+        return _fail("按行随机划分时没有报时间泄漏风险")
+    if not any(f.key == "time_axis" and f.level == "info" for f in b):
+        return _fail("已按 holdout_batch 外推却仍在报警（应降为 info）")
+
+    # 批次列不是时间轴本身、但本身也是日期（batch_col="day"、时间轴="ts"）——同样是时间外推
+    ts2 = ts.assign(day=pd.date_range("2021-01-01", periods=n, freq="h").strftime("%Y-%m-%d"))
+    ho2 = {"data": {"batch_col": "day"}, "split": {"strategy": "holdout_batch"}}
+    d = detect_scope_issues(ts2, ho2, "y")
+    if not any(f.key == "time_axis" and f.level == "info" for f in d):
+        return _fail("把日期列当 batch_col 的时间外推被误报成泄漏（应降为 info）")
+
+    # 普通表格（数值列、无时间轴）不得误报
+    plain = pd.DataFrame({"age": rng.choice([1, 3, 7, 28], n),
+                          "water": rng.uniform(120, 250, n), "y": rng.normal(size=n)})
+    c = detect_scope_issues(plain, {"data": {}, "split": {}}, "y")
+    if any(f.key == "time_axis" for f in c):
+        return _fail("普通表格被误报成时序")
+    return _ok(f"随机划分→warn（{len(a[0].detail)} 字明细）；同名/异名 batch 外推→info；普通表格不误报")
+
+
+@check("scope", "越界任务：多标签的 0/1 列必须点名；one-hot 哑变量不得误报")
+def _scope_multilabel() -> tuple[bool, str]:
+    from sml.audit import detect_scope_issues
+
+    rng = np.random.default_rng(1)
+    n = 400
+    base = rng.random(n) < 0.5
+    ml = pd.DataFrame({
+        "f1": rng.normal(size=n), "f2": rng.normal(size=n),
+        "L1": base.astype(int),
+        "L2": (base ^ (rng.random(n) < 0.2)).astype(int),
+        "L3": (base ^ (rng.random(n) < 0.3)).astype(int),
+    })
+    r = detect_scope_issues(ml, {"data": {}, "split": {}}, "L1")
+    hit = [f for f in r if f.key == "multilabel"]
+    if not hit:
+        return _fail("3 个互相关联的 0/1 列没有被识别为多标签")
+    if hit[0].level != "warn":
+        return _fail(f"多标签应报 warn，实际 {hit[0].level}")
+    if "L2" not in hit[0].detail:
+        return _fail("明细里没有指出与目标相关的另一标签列")
+
+    # one-hot：每行最多一个 1，属于正常编码，不得误报
+    grp = rng.integers(0, 3, n)
+    oh = pd.DataFrame({"f1": rng.normal(size=n),
+                       "c0": (grp == 0).astype(int), "c1": (grp == 1).astype(int),
+                       "c2": (grp == 2).astype(int)})
+    r2 = detect_scope_issues(oh, {"data": {}, "split": {}}, None)
+    if any(f.key == "multilabel" for f in r2):
+        return _fail("one-hot 哑变量被误报成多标签")
+
+    # 互不相关的 0/1 字段（如三个独立的是/否标记）也不该报
+    ind = pd.DataFrame({f"flag{i}": (rng.random(n) < 0.5).astype(int) for i in range(3)})
+    r3 = detect_scope_issues(ind, {"data": {}, "split": {}}, None)
+    if any(f.key == "multilabel" for f in r3):
+        return _fail("互不相关的二元列被误报成多标签")
+    return _ok("多标签→warn 且点名相关列；one-hot 与独立二元列均不误报")
 
 
 # --------------------------------------------------------------------------- #

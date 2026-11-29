@@ -60,10 +60,13 @@ def build_parser(description: str, stages: bool = False) -> argparse.ArgumentPar
 
 
 class RunContext:
-    def __init__(self, cfg: dict, ds, run_dir: Path):
+    def __init__(self, cfg: dict, ds, run_dir: Path, raw_df=None):
         self.cfg = cfg
         self.ds = ds
         self.run_dir = run_dir
+        # 未清洗的原始宽表（load_dataset 的第二个返回值）。审计要用它才能看到
+        # 被丢弃的日期/类别列——ds.X 里只有数值特征，日期列早就没了。
+        self.raw_df = raw_df
 
     def sub(self, name: str) -> Path:
         return ensure_dir(self.run_dir / name)
@@ -118,7 +121,7 @@ def prepare(args: argparse.Namespace) -> RunContext:
         cfg = read_json(cfg_file)
         cfg["_warnings"] = []
         cfg.setdefault("runtime", {})["out"] = str(run_dir)
-        ds, _ = load_dataset(cfg, args.data)
+        ds, raw_df = load_dataset(cfg, args.data)
         info(f"复用 run 目录：{run_dir}")
 
         # 旧实现只在 --config 分支重建 provenance；--run-dir --resume 会直接读
@@ -141,7 +144,7 @@ def prepare(args: argparse.Namespace) -> RunContext:
                 info("三哈希一致，--resume 可用")
         write_json(prov_path, prov)
         cfg["_provenance"] = prov
-        return RunContext(cfg, ds, run_dir)
+        return RunContext(cfg, ds, run_dir, raw_df=raw_df)
 
     cfg = resolve_config(
         path=args.config,
@@ -157,7 +160,7 @@ def prepare(args: argparse.Namespace) -> RunContext:
     if getattr(args, "n_jobs", None):
         cfg["runtime"]["n_jobs"] = int(args.n_jobs)
 
-    ds, _ = load_dataset(cfg)
+    ds, raw_df = load_dataset(cfg)
 
     out = args.out or cfg["runtime"].get("out")
     if not out:
@@ -208,7 +211,7 @@ def prepare(args: argparse.Namespace) -> RunContext:
         from .utils import warn
 
         warn(w)
-    return RunContext(cfg, ds, run_dir)
+    return RunContext(cfg, ds, run_dir, raw_df=raw_df)
 
 
 def stage_stages(args: argparse.Namespace) -> list[str]:

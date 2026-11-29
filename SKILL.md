@@ -2,7 +2,7 @@
 name: research-ml-modeling
 description: "Reviewer-grade ML modelling for NIR/FTIR/Raman/XRD/XPS/UV-Vis spectra and tabular regression or classification: grouped and nested cross-validation, repeated CV, Y-randomization permutation tests, applicability domain (Hotelling T2, Q residuals, kNN distance, Williams leverage), RPD/RPIQ/VIP, PLS/PCR baselines, cluster bootstrap confidence intervals, publication-quality figures, Methods draft, reviewer rebuttal checklist. Use when the user asks for chemometrics or NIR/FTIR/Raman/XRD modelling, a PLS or PCR calibration, an applicability domain or Williams plot, a permutation test, RPD/VIP, or is answering reviewers about data leakage, overfitting, repeated measurements or batch effects. 科研级机器学习预测建模：近红外 NIR、红外 FTIR、拉曼 Raman、XRD、XPS、UV-Vis 光谱建模，配方/工艺参数等表格数据的回归与分类，论文 Methods 撰写，审稿质疑回应，RPD / VIP / 适用域 / 置换检验 / 分组交叉验证 / 数据泄漏。"
 description_en: "Reviewer-grade machine-learning predictive modelling for materials, chemistry and spectroscopy (NIR, FTIR, Raman, XRD, XPS, UV-Vis) and general tabular regression/classification. Provides grouped and nested cross-validation, repeated CV, Y-randomization permutation tests, applicability domain (Hotelling T2, Q residuals, kNN distance, Williams leverage), calibration, cluster-bootstrap confidence intervals, multiple-comparison correction, publication-quality figures, a draft Methods paragraph and a reviewer-response checklist."
-version: "1.2.11"
+version: "1.2.12"
 license: "Apache-2.0"
 license_url: "https://www.apache.org/licenses/LICENSE-2.0"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -35,7 +35,7 @@ agent_created: true
 | **「最优模型」需显著性（1.2.2）** | 未过 BH 显著性时改称「排序第一的模型」，不再出现无依据的"最优" | 无需操作 |
 | **dry-run 不落 cwd（1.2.2）** | 不传 `--out` 时写系统临时目录；stage 列表按 `enabled` 过滤；估时改区间 | 无需操作 |
 | **新增 `report/report.html`** | 单文件响应式报告，CSS 全内联、零外链零 JS，断网/邮件附件可原样打开；`report.md` 仍在 | 无需操作；`report.html: false` 可关闭 |
-| **自检 34 → 55 → 61 项** | 新增 `present` 10、`figure_qc` 5、`standards` 2、`reporting` 口径 4（1.2.4 加「杠杆参考集」，1.2.5 加「AD 汇总结论」）；1.2.11 加 `io` 2（长表保留目标列、指标名笔误拦截） | 换机先跑 `selfcheck.py`，全绿再动数据 |
+| **自检 34 → 55 → 63 项** | 新增 `present` 10、`figure_qc` 5、`standards` 2、`reporting` 口径 4（1.2.4 加「杠杆参考集」，1.2.5 加「AD 汇总结论」）；1.2.11 加 `io` 2（长表保留目标列、指标名笔误拦截）；1.2.12 加 `scope` 2（时序/多标签越界告警） | 换机先跑 `selfcheck.py`，全绿再动数据 |
 | **显示层收口到 `sml/present.py`** | 精度按字段裁决（R² 3 位、RPD 2 位、RMSE 4 位有效数字）；比例统一为百分数；`-0.000` 结构上不可能出现 | 只影响文字，`tables/*.csv` 与 `tables.xlsx` 的单元格值仍是未舍入 float |
 | **p 值 4 位改 3 位**，`p<0.001` / `p>0.999` 用不等号 | 置换检验的 p 有硬下限 `1/(1+n_perm)`，写 `0.0000` 是错的 | 无需操作 |
 | **图内轴标签带单位** | 需配 `data.target_unit`（如 `"%"`、`"mg/kg"`）；不填则写「单位未指定」并挂 blocking 徽标，**不再静默省略量纲** | 建议都填上 |
@@ -74,7 +74,7 @@ agent_created: true
 **换机或换人**：把上面两行换成你自己的解释器与技能根，然后**先跑自检**再谈建模：
 
 ```bash
-python scripts/selfcheck.py          # 61 项：解释器、依赖版本矩阵、模型注册表、泄漏探针、口径一致性、展示规格、图件完整性
+python scripts/selfcheck.py          # 63 项：解释器、依赖版本矩阵、模型注册表、泄漏探针、口径一致性、展示规格、图件完整性
 ```
 
 自检会逐项告诉你缺哪个包、版本差在哪、哪条 API 已移除，不需要猜。全绿之后才可能跑出可信数字。
@@ -82,6 +82,21 @@ python scripts/selfcheck.py          # 61 项：解释器、依赖版本矩阵�
 Python 3.14.7 + sklearn 1.9.1 + xgboost/lightgbm/catboost + shap + matplotlib。
 **没有** PyYAML / statsmodels / optuna / imbalanced-learn / torch / kaleido —— 不要写依赖它们的代码。
 详细版本矩阵与已知 API 差异见 `references/environment.md`。
+
+## 不适用场景（1.2.12 明确）
+
+本技能做的是**宽表 + 数值特征 + 回归/二分类/多分类**。下面这些它能"跑完"，但结论是错的，
+审计会给出 `warn`（1.2.12 起），**不要照抄结果**：
+
+| 场景 | 会发生什么 | 该怎么办 |
+|---|---|---|
+| **时间序列**（按时间连续采样） | 按行随机分折把相邻时点分到训练/测试两侧，OOF 指标失真。实测 Appliances 能耗：随机 R²=0.360 vs 按天外推 0.220，**虚高 0.14**，且模型排名会翻转 | 把时间列写成 `data.batch_col` + `split.strategy=holdout_batch`（留末段）或 `loo_batch`（按时段）；没有 walk-forward / 重采样 / 自回归 |
+| **图像** | 像素被当成"波段"：`interp/importance.csv` 会输出 `kind=band, center=19.5`，F7 横轴按波数解释；无卷积、无空间邻接 | 换用图像模型；本技能只当它是一堆互相独立的数值特征，解释性产物不可引用 |
+| **多标签**（一行多个标签） | 只支持二元相关法（每个标签单独建模）。**其余标签列会留在特征矩阵里**，实测把 AUC 抬高 0.06–0.07；没有 Hamming loss / subset accuracy / mAP | 用 `data.exclude_from_features` 排除其余标签列；论文里不能声称做了"多标签学习" |
+| **生存分析 / 计数 / 有序多分类** | 目标被当普通回归或分类，删失、偏移量、类别顺序都没有建模 | 换专门的模型族 |
+
+判断依据：审计的 `scope` 组会在 `audit.md` 里点名「疑似时间序列」「疑似多标签」。
+看到这两条就别往下走，先改数据组织方式。
 
 ## 拿到数据先问 5 个问题
 
@@ -100,7 +115,7 @@ PY="python"                                    # 换成你自己的解释器
 ROOT="/path/to/research-ml-modeling"           # 换成技能目录
 DATA="/path/to/your_spectra.xlsx"
 
-# 1) 环境自检（首次/换机必跑，61 项）
+# 1) 环境自检（首次/换机必跑，63 项）
 $PY "$ROOT/scripts/selfcheck.py"
 
 # 2) 预演：只审计 + 报"要拟合多少次、大概多久"，不训练

@@ -2,7 +2,7 @@
   "name": "chemometrics-agent-skill",
   "displayName": "Chemometrics Agent Skill",
   "description": "Reviewer-grade ML modelling for NIR/FTIR/Raman/XRD spectra and tabular data: grouped nested cross-validation, permutation tests, applicability domain, publication figures, Methods draft.",
-  "version": "1.2.7",
+  "version": "1.2.12",
   "author": {
     "name": "xingwang0",
     "url": "https://github.com/xingwang0"

@@ -403,6 +403,159 @@ def _batch_overlap(ds: Dataset, cfg: dict, max_rows: int = 3000) -> dict | None:
     }
 
 
+def _looks_binary(s: pd.Series) -> bool:
+    """取值只有 0/1（允许缺失）的数值列。"""
+    if not pd.api.types.is_numeric_dtype(s):
+        return False
+    v = pd.unique(s.dropna())
+    if len(v) == 0 or len(v) > 2:
+        return False
+    try:
+        return set(np.asarray(v, dtype=float).tolist()) <= {0.0, 1.0}
+    except (TypeError, ValueError):
+        return False
+
+
+# 名字像时间的列（只有确认「确实单调递增的时间轴」才报警，光看名字不报）
+_TIME_NAME = re.compile(
+    r"(?i)(?:^|[_\s])(date|datetime|timestamp|time|ts|day|week|month|year|period)(?:$|[_\s])"
+    r"|日期|时间|年月|年份|月份|时刻"
+)
+
+
+def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
+                        target_name: str | None = None) -> list[Finding]:
+    """越界任务的两个启发式：疑似时序、疑似多标签。
+
+    技能只做「宽表 + 数值特征 + 回归/分类」。这两类输入能照样跑完、出齐全的图和报告，
+    但结论是错的：时序按行随机划分会跨时间泄漏（实测 R² 虚高 0.14），多标签的其余标签列
+    会被当成特征（实测 AUC 虚高 0.06–0.07）。不点名的话，用户看不出任何异常。
+
+    单独成函数是为了能在 selfcheck 里用构造数据直接测，不必起 Dataset。
+    """
+    out: list[Finding] = []
+    if df is None or len(df) < 30:
+        return out
+
+    data_cfg = cfg.get("data") or {}
+    split_cfg = cfg.get("split") or {}
+    # 只把「结构性角色」当排除项；目标列不算——判断多标签时目标本身也要计入标签数
+    roles = {data_cfg.get("id_col"), data_cfg.get("batch_col"),
+             data_cfg.get("replicate_col")} - {None}
+    strategy = str(split_cfg.get("strategy") or "")
+
+    # ---------- 1) 疑似时序 ----------
+    hit_col, hit_dt = None, None
+    for col in list(df.columns)[:80]:
+        s = df[col]
+        if s.notna().sum() < 30:
+            continue
+        if pd.api.types.is_datetime64_any_dtype(s):
+            dt = s.dropna()
+        else:
+            # 只对「名字像时间」或 object 列做试探；先用 200 行探路，能解析再全量解析，
+            # 避免把每个文本列都塞进日期解析器（也避免拿 400 行样本去报跨度）。
+            if not (_TIME_NAME.search(str(col)) or s.dtype == object):
+                continue
+            sample = s.dropna().head(200)
+            if len(sample) < 30:
+                continue
+            try:
+                pd.to_datetime(sample, errors="raise")
+            except (ValueError, TypeError):
+                continue
+            body = s.dropna()
+            if len(body) > 200_000:          # 超大表只看前 20 万行，够判单调性
+                body = body.iloc[:200_000]
+            try:
+                dt = pd.to_datetime(body, errors="coerce").dropna()
+            except (ValueError, TypeError):
+                continue
+        if len(dt) < 30:
+            continue
+        if dt.is_monotonic_increasing:
+            hit_col, hit_dt = str(col), dt
+            break
+
+    if hit_col is not None:
+        span = f"{hit_dt.iloc[0]} → {hit_dt.iloc[-1]}"
+        # 「已按时间外推」不要求 batch_col 恰好是这条时间轴：把日期/时分列当批次
+        # （如 batch_col="day"、时间轴是 "ts"）同样是时间外推，不能误报成泄漏。
+        batch_col = str(data_cfg.get("batch_col") or "")
+        batch_is_time = False
+        if batch_col and strategy in ("holdout_batch", "loo_batch"):
+            if batch_col == hit_col or _TIME_NAME.search(batch_col):
+                batch_is_time = True
+            elif batch_col in df.columns:
+                bs = df[batch_col].dropna()
+                if len(bs) >= 30:
+                    try:
+                        pd.to_datetime(bs.head(200), errors="raise")
+                        batch_is_time = True
+                    except (ValueError, TypeError):
+                        batch_is_time = False
+        if batch_is_time:
+            out.append(Finding(
+                "info", f"时间轴 `{hit_col}` 已按时间外推评估", key="time_axis",
+                detail=f"该列单调递增（{span}），当前 split.strategy={strategy}、"
+                       f"batch_col={hit_col}，训练/测试在时间上是分开的，这是正确做法。",
+            ))
+        else:
+            out.append(Finding(
+                "warn", f"疑似时间序列：列 `{hit_col}` 单调递增", key="time_axis",
+                detail=(f"该列是一条件单调递增的时间轴（{span}，{len(hit_dt)} 个时点）。"
+                        f"当前划分策略是 `{strategy or '未指定'}`，"
+                        f"若按行随机分折，相邻时点会被分到训练/测试两侧——"
+                        f"模型等于在背答案，OOF 指标会系统性虚高（同类数据实测 R² 虚高约 0.14）。"),
+                action=(f"把时间列写成 data.batch_col=\"{hit_col}\"，"
+                        f"再用 split.strategy=holdout_batch（留出末段）或 loo_batch（按时段/按天外推）；"
+                        f"本技能没有 walk-forward 与时间序列 CV，重采样/自回归/差分也不在其范围内。"
+                        f"若数据其实不是时序，请忽略本提示。"),
+            ))
+
+    # ---------- 2) 疑似多标签 ----------
+    num = df.select_dtypes(include=[np.number])
+    all_bin = [c for c in num.columns if c not in roles and _looks_binary(num[c])]
+    # 判断「是不是多标签」要把目标列也算进来（否则 3 个标签里当目标的那一列被排掉，
+    # 只剩 2 列就不够门槛了）；真正会混进特征矩阵的是 feat_bin 这些列。
+    feat_bin = [c for c in all_bin if c != target_name]
+    if len(all_bin) >= 3 and len(feat_bin) >= 2:
+        block = num[feat_bin[:60]].astype(float)
+        # one-hot 编码每行最多一个 1；多标签一行可以有多个。用它区分，避免把哑变量误判成标签。
+        multi_on = float((block.sum(axis=1) >= 2).mean())
+        if multi_on >= 0.02:
+            corr = np.array(block.corr().abs().to_numpy(), dtype=float, copy=True)
+            np.fill_diagonal(corr, 0.0)
+            max_r = float(np.nanmax(corr)) if corr.size else 0.0
+            with_target = None
+            if target_name and target_name in num.columns and _looks_binary(num[target_name]):
+                t = num[target_name].astype(float)
+                rs = {c: abs(float(np.corrcoef(block[c], t)[0, 1])) for c in block.columns
+                      if block[c].std() > 0 and t.std() > 0}
+                if rs:
+                    best = max(rs, key=rs.get)
+                    with_target = (best, rs[best])
+            strong = max_r >= 0.3 or (with_target is not None and with_target[1] >= 0.3)
+            if strong:
+                extra = (f"；与目标 `{target_name}` 相关最强的是 `{with_target[0]}`"
+                         f"（|r|={with_target[1]:.2f}）" if with_target else "")
+                out.append(Finding(
+                    "warn", f"疑似多标签：检测到 {len(all_bin)} 个 0/1 列，彼此高度相关",
+                    key="multilabel",
+                    detail=(f"{all_bin[:12]}{'…' if len(all_bin) > 12 else ''} 都是 0/1 列，"
+                            f"且 {multi_on:.0%} 的行同时为 1（不是 one-hot 那种互斥编码），"
+                            f"列间最大 |r|={max_r:.2f}{extra}。"
+                            f"其余标签列若留在特征矩阵里，等于用「同一样品的另一个标签」预测当前标签，"
+                            f"AUC 会被系统性虚高（同类数据实测虚高 0.06–0.07）。"),
+                    action=("若这是多标签数据：把其余标签列写进 data.exclude_from_features 排除；"
+                            "本技能只支持二元相关法（每个标签单独建模），"
+                            "没有 Hamming loss / subset accuracy / mAP 等真多标签指标，"
+                            "论文里不能声称做了「多标签学习」。"
+                            "若这些 0/1 列其实是哑变量，可忽略本提示。"),
+                ))
+    return out
+
+
 def audit_dataset(ds: Dataset, cfg: dict, raw_df: pd.DataFrame | None = None) -> AuditReport:
     rep = AuditReport()
     gstats, ginfo = _group_structure(ds)
@@ -705,6 +858,16 @@ def audit_dataset(ds: Dataset, cfg: dict, raw_df: pd.DataFrame | None = None) ->
                     "或写 data.feature_cols 指向展开后的列，再重跑；"
                     "整数编码的标称列（0/1/2…）不会被这里识别，同样必须显式 one-hot，"
                     "否则会被当成有序数值、给出并不存在的「每升一级风险+Δ」结论"),
+        ))
+
+    # 越界任务（时序 / 多标签）：能跑完但结论会错，必须在审计里点名。
+    # 附加检查不允许把审计本身搞挂，所以异常降级成一条 info。
+    try:
+        F.extend(detect_scope_issues(raw_df, cfg, ds.target_name))
+    except Exception as exc:  # noqa: BLE001
+        F.append(Finding(
+            "info", "越界任务自检跳过", key="scope_check_failed",
+            detail=f"{type(exc).__name__}: {exc}（不影响其它审计项）",
         ))
 
     for note in ds.notes:

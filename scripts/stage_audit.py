@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser("数据审计（不训练模型）")
     args = parser.parse_args(argv)
     ctx = prepare(args)
-    run_audit(ctx)
+    # 原始宽表要传下去：日期列会被当非数值丢弃，只有原始表里还能看见时间轴
+    run_audit(ctx, raw_df=getattr(ctx, "raw_df", None))
     return 0
 
 

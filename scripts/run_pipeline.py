@@ -181,7 +181,7 @@ def _dry_run(ctx, stages: list[str]) -> int:
     from sml.audit import audit_dataset, render_audit_markdown
 
     info("— dry run：只做审计与成本预估，不训练任何模型 —")
-    rep = audit_dataset(ctx.ds, ctx.cfg)
+    rep = audit_dataset(ctx.ds, ctx.cfg, getattr(ctx, "raw_df", None))
     out = ctx.sub("audit")
     write_json(out / "audit.json", rep.to_dict())
     from sml.utils import write_text
@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
             if stage == "audit":
                 from stage_audit import run_audit
 
-                run_audit(ctx)
+                run_audit(ctx, raw_df=getattr(ctx, "raw_df", None))
             elif stage == "cv":
                 from stage_cv import run_cv
 

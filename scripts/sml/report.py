@@ -1178,6 +1178,17 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
         lim.append(f"数据中有 {_dup_cross} 行的特征向量与另一行完全重复，且副本落在不同 group："
                    "分组交叉验证无法排除这类重复行，本章 OOF 指标可能偏乐观，"
                    "应以去重后的敏感性结果作为保守下界。")
+    # 越界任务（1.2.12）：审计的 scope 组点了名，报告必须同步写进 limitations，
+    # 否则 audit.md 里写着「疑似时序」，论文里却只字未提，两边自相矛盾。
+    _scope_hits = {(f.get("key"), f.get("level")) for f in (audit.get("findings") or [])}
+    if ("time_axis", "warn") in _scope_hits:
+        lim.append("数据是按时间连续采样的序列，而本次划分未做时间外推：相邻时点会被分到训练与"
+                   "测试两侧，OOF 指标可能系统性偏乐观。本技能不含 walk-forward 或时间序列交叉"
+                   "验证，也不含重采样/自回归，论文中不得据此宣称具备时序预测能力。")
+    if ("multilabel", "warn") in _scope_hits:
+        lim.append("数据中存在多个共现的 0/1 标签列（疑似多标签）：本次只对单个目标建模，"
+                   "其余标签列可能仍留在特征矩阵中，指标可能偏乐观；本技能不含 Hamming loss、"
+                   "subset accuracy、mAP 等多标签指标，论文中不得声称完成了多标签学习。")
     if (ad_eval and ad_eval.get("per_model")) or _read_json_if(ctx.run_dir, "interp/interp.json"):
         lim.append("适用域（T²/Q/kNN/leverage）与重要性（置换/系数/VIP/SHAP）均在**全量数据**上拟合，"
                    "属 in-sample 描述性分析：它们只用于划定域边界与解释模型，"
