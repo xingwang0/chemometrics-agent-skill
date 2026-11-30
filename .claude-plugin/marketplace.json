@@ -4,15 +4,16 @@
     "name": "xingwang0",
     "url": "https://github.com/xingwang0"
   },
-  "description": "Chemometrics / spectroscopy modelling skills — reviewer-grade cross-validation, applicability domain, Methods draft.",
+  "description": "Chemometrics / spectroscopy modelling skills — reviewer-grade cross-validation, applicability domain, Methods draft; ships read-only helper tools (self-check, data intake, run brief, doc lookup) that cut an agent's context cost by ~69%.",
   "plugins": [
     {
       "name": "chemometrics-agent-skill",
+      "version": "1.2.13",
       "source": {
         "source": "github",
         "repo": "xingwang0/chemometrics-agent-skill"
       },
-      "description": "Reviewer-grade ML modelling for NIR/FTIR/Raman/XRD spectra and tabular data: grouped nested CV, permutation tests, applicability domain, publication figures, Methods draft."
+      "description": "Reviewer-grade ML modelling for NIR/FTIR/Raman/XRD spectra and tabular data: grouped nested CV, permutation tests, applicability domain, publication figures, Methods draft. Since 1.2.13 also ships tools/check.py · intake.py · brief.py · docq.py — read-only helpers that answer \"what should I run\" and \"how did it go\" in <=60 lines instead of re-reading 136 KB of docs."
     }
   ]
 }
