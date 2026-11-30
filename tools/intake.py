@@ -157,6 +157,14 @@ def _folds(n_groups: int) -> tuple[int | None, str]:
     return 5, f"独立样品 {n_groups} > 30 → 外层 5 折（SKILL.md 规则）"
 
 
+def _preset(name: str) -> dict:
+    """读预设文件，用于判断"预设里的角色列在不在你的表头里"。"""
+    try:
+        return json.loads((ROOT / "assets" / "config" / f"{name}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="数据接诊：5 个问题 + 建议命令")
     ap.add_argument("--data", required=True, help="csv/txt/tsv/xlsx/parquet")
@@ -287,16 +295,41 @@ def main() -> int:
     print("\n建议（需确认，不要照抄）")
     print(f"  {fold_why}；repeats={repeats}；budget={budget}")
     sets = [f"--set 'task.target=[\"{target}\"]'"] if target else ["--set 'task.target=[\"<目标列>\"]'"]
+    entries: list[str] = []
     if task == "classification":
-        sets.append("--set task.label_order=\"['<阴性>', '<阳性>']\"")
-    entries = ["#   （分类必填）task.label_order 显式指定阳性类"] if task == "classification" else \
-              ["#   （可选）--set data.target_unit=<单位> 填了才有量纲，不填会挂 blocking 徽标"]
+        classes = sorted((tgt_info or {}).get("classes") or {})
+        if len(classes) >= 2:
+            sets.append(f"--set 'task.label_order={json.dumps(classes, ensure_ascii=False)}'")
+            sets.append(f"--set task.positive_label={classes[-1]}")
+            entries.append(f"#   阳性类默认取 {classes[-1]}（label_order 末位），按你的语义改")
+        else:
+            sets.append("--set task.label_order=\"['<阴性>', '<阳性>']\"")
+    else:
+        entries.append("#   （可选）--set data.target_unit=<单位> 填了才有量纲，不填会挂 blocking 徽标")
+    cols = {str(c) for c in df.columns}
+    preset_cfg = _preset(preset)
+    p_data = preset_cfg.get("data", {})
+    p_split = preset_cfg.get("split", {})
+    # 预设里的角色列若不在表头，必须显式清空，否则开跑就报 E-IO-015/016。
     if group_col:
         sets.append(f"--set data.id_col={group_col}")
-    for c, _w in batch_cands:
-        if int(df[c].nunique()) <= 20:  # 真批次列（3–20 个批次）；时间轴另行提示，别默认改划分
-            sets.append(f"--set data.batch_col={c}")
-            break
+        if p_split.get("group_col") in (None, group_col):
+            pass
+        else:
+            sets.append(f"--set split.group_col={group_col}")
+    else:
+        for key, val, note in (("data.id_col", p_data.get("id_col"), "走特征指纹兜底，有重复测量时必须改回真实列"),
+                               ("split.group_col", p_split.get("group_col"), "")):
+            if val and str(val) not in cols:
+                sets.append(f"--set {key}=")
+                entries.append(f"#   {key}={val} 不在表头 → 已置空（{note}）" if note
+                               else f"#   {key}={val} 不在表头 → 已置空")
+    batch_pick = next((c for c, _w in batch_cands if int(df[c].nunique()) <= 20), None)
+    if batch_pick:
+        sets.append(f"--set data.batch_col={batch_pick}")
+    elif p_data.get("batch_col") and str(p_data["batch_col"]) not in cols:
+        sets.append("--set data.batch_col=")
+        entries.append(f"#   data.batch_col={p_data['batch_col']} 不在表头 → 已置空")
     if folds:
         sets.append(f"--set split.outer.n_splits={folds}")
     block = " \\\n    ".join(["python scripts/run_pipeline.py",
