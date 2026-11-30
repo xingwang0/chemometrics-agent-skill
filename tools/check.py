@@ -27,6 +27,18 @@ SELFCHECK = ROOT / "scripts" / "selfcheck.py"
 DETAIL_MAX = 200
 
 
+def _setup_console() -> None:
+    """cmd/PowerShell 下默认 cp936，输出版心符号会炸；统一按 utf-8 写。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf is not None:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def _versions() -> str:
     import importlib.metadata as md
 
@@ -40,6 +52,7 @@ def _versions() -> str:
 
 
 def main() -> int:
+    _setup_console()
     ap = argparse.ArgumentParser(description="自检静音封装（全绿两行）")
     ap.add_argument("--full", action="store_true", help="透传 selfcheck.py 的完整输出")
     ap.add_argument("--only", default=None, help="逗号分隔的分组，如 env,leakage")

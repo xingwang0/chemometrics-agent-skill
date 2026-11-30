@@ -80,8 +80,10 @@ def cmd_toc(needle: str | None) -> int:
                 print(f"  · {h}")
         return 0
     total = sum(r[1] for r in rows)
-    nbytes = sum(len(r[0].read_bytes()) for r in rows)
-    print(f"共 {len(rows)} 个文档 / {total} 行 / {nbytes / 1024:.0f} KB（整份读 ≈ {nbytes / 3500:.0f}k token）。按需检索，别全读。\n")
+    nchars = sum(len(r[0].read_text(encoding="utf-8")) for r in rows)
+    n_ref = sum(1 for r in rows if r[0].name != "SKILL.md")
+    print(f"共 {len(rows)} 个文档（SKILL.md + {n_ref} 个 reference）/ {total} 行 / "
+          f"{nchars / 10000:.1f} 万字符。按需检索，别整份读。\n")
     for f, n_lines, heads in rows:
         joined = " | ".join(heads)
         if len(joined) > 110:

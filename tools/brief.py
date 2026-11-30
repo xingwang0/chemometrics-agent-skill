@@ -30,6 +30,19 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from sml.present import fmt, fmt_p  # noqa: E402
+from sml.utils import setup_console  # noqa: E402
+
+
+def _json_safe(obj):
+    """NaN / inf 不是合法 JSON：转成 null，避免调用方 jq / json.loads 报错。"""
+    if isinstance(obj, float):
+        return obj if obj == obj and abs(obj) != float("inf") else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
 
 CHAPTER_RE = re.compile(r"^##\s+([一二三四五六七八九十]+)、(.+?)\s*$")
 
@@ -162,8 +175,8 @@ def digest(run: Path, max_models: int, max_limitations: int) -> tuple[list[str],
     stage_txt, secs_total = _stage_line(stages)
     target = audit.get("summary", {}).get("target") or (
         str(summary["target"].iloc[0]) if "target" in summary.columns and not summary.empty else "—")
-    lines = [f"[run] {run.name if run.name != '01_fat' else run.parent.parent.name + '/' + run.name}"
-             f" · 目标 {target} · {stage_txt} · 合计 {_human(secs_total)}"]
+    label = f"{run.parent.parent.name}/{run.name}" if run.parent.name == "targets" else run.name
+    lines = [f"[run] {label} · 目标 {target} · {stage_txt} · 合计 {_human(secs_total)}"]
     lines.append(f"[门禁] 审计 critical {n_crit} / warn {n_warn} · 失败模型 {n_failed}/{n_models or '?'}"
                  f" · 措辞违规 {int(comp.get('n_error', 0) or 0)} · 图件 QC {n_qc}")
 
@@ -328,6 +341,7 @@ def predictions(path: Path) -> tuple[list[str], dict]:
 
 
 def main() -> int:
+    setup_console()
     ap = argparse.ArgumentParser(description="跑完看这个：≤60 行结论摘要")
     ap.add_argument("--run-dir", required=True, help="run 目录（根目录或 targets/0N_xxx 子目录）")
     ap.add_argument("--target", default=None, help="多目标时展开指定目标")
@@ -349,7 +363,8 @@ def main() -> int:
         data["predictions"] = pdata
 
     if args.json:
-        print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+        print(json.dumps(_json_safe(data), ensure_ascii=False, indent=2,
+                         default=str, allow_nan=False))
     else:
         print("\n".join(lines))
     return 0

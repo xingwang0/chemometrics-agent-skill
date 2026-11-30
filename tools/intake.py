@@ -33,6 +33,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from sml.io_data import ID_NAME_HINTS, read_table  # noqa: E402
+from sml.utils import setup_console  # noqa: E402
 
 BATCH_HINTS = ["batch", "instrument", "machine", "device", "operator",
                "date", "time", "day", "run", "campaign", "批次", "仪器", "日期", "时间"]
@@ -166,6 +167,7 @@ def _preset(name: str) -> dict:
 
 
 def main() -> int:
+    setup_console()
     ap = argparse.ArgumentParser(description="数据接诊：5 个问题 + 建议命令")
     ap.add_argument("--data", required=True, help="csv/txt/tsv/xlsx/parquet")
     ap.add_argument("--target", default=None, help="目标列名；不给则只列候选")

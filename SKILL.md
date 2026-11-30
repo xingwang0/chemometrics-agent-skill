@@ -27,7 +27,7 @@ agent_created: true
 | ④ 正式跑 | `--stages audit,cv,interp,perm,ad,report` | — |
 | ⑤ 看结果 | `python tools/brief.py --run-dir <run>` → ≤60 行 | 不要通读 `report.md`（150 行）；**`report.html` 只给人看，不读** |
 | ⑥ 报错 | `python tools/docq.py --error E-XXX-000` | 不要读 `troubleshooting.md`（400 行） |
-| ⑦ 查规范/图表目录 | `python tools/docq.py <关键词>` / `--figures` / `--tables` | **禁止整份读 `references/*.md`**（13 个文件 / 136 KB） |
+| ⑦ 查规范/图表目录 | `python tools/docq.py <关键词>` / `--figures` / `--tables` | **禁止整份读 `references/*.md`**（12 个文件 / 6.4 万字符） |
 | ⑧ 交付文字 | `methods_zh.md` / `methods_en.md` / `reviewer_checklist.md` 已自动生成 | **直接交付，禁止改写或重写**；只有仪器型号、伦理审批等外部信息可追加 |
 
 `brief.py` 里每条结论都与 `report.md` 逐字同源（直接抽取，不重新生成），所以**回答用户时用它的句子，不要重新组织数字**。只有当 brief 明确指向某章时才去读 `report.md` 的那一节。
@@ -241,7 +241,7 @@ $PY "$ROOT/tools/brief.py" --run-dir ... --predictions predictions/predictions.c
 
 ## 需要更多细节时
 
-不要整份读 `references/`（13 个文件 / 136 KB）。用检索：
+不要整份读 `references/`（12 个文件 / 6.4 万字符）。用检索：
 
 ```bash
 $PY "$ROOT/tools/docq.py" --toc            # 有哪些文件、每个文件有哪些节（13 行）

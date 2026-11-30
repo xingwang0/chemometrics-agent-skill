@@ -11,7 +11,7 @@
 | `check.py` | `python tools/check.py` | 读 `selfcheck.py` 的 129 行输出（63 项 × 2 行） |
 | `intake.py` | `python tools/intake.py --data X.csv --target Y` | 自己打开原始表、手算样品数/重复测量/任务类型 |
 | `brief.py` | `python tools/brief.py --run-dir runs/<id>` | 通读 `report.md`（150–180 行）+ 4 个 stage JSON |
-| `docq.py` | `python tools/docq.py --toc` / `<关键词>` / `--error E-CFG-045` | 整份读 `references/*.md`（13 文件 / 136 KB） |
+| `docq.py` | `python tools/docq.py --toc` / `<关键词>` / `--error E-CFG-045` | 整份读 `references/*.md`（12 文件 / 6.4 万字符） |
 
 ## 为什么它们不会与报告"各说一套"
 
