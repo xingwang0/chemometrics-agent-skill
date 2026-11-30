@@ -2,11 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.2.13] - 2026-11-30
 
 主题：**把「靠 agent 读文件/自己算」的环节换成只读脚本**，单次任务的上下文从 ~60–90 KB 降到
-~15–20 KB；`scripts/` 零改动，`code_sha256` 不变，所有已有 run 的 `--resume` 仍然命中，
-`cv/` 等产物逐字节不变。
+~15–20 KB；`scripts/` 只动了 `__version__` 这一行，`cv/` 等产物逐字节不变。
+
+> **升级注意**：1.2.13 起 `scripts/sml/__init__.py` 的 `__version__` 变了，`code_sha256` 随之改变，
+> 1.2.12 及更早的 run 用 `--resume` 会判失效——这是设计意图（版本号进哈希，溯源才可靠）。
+> 要复用旧结果，用 `--run-dir <旧 run> --stages report` 只重出报告，`cv/` 产物不受影响。
 
 ### 新增
 

@@ -15,7 +15,7 @@ authors:
 repository-code: "https://github.com/xingwang0/chemometrics-agent-skill"
 url: "https://github.com/xingwang0/chemometrics-agent-skill"
 license: Apache-2.0
-version: "1.2.7"
+version: "1.2.13"
 date-released: "2026-11-27"
 keywords:
   - chemometrics
