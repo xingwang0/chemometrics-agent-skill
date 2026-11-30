@@ -17,6 +17,7 @@
     "NOTICE",
     "requirements.txt",
     "references/**",
+    "tools/**",
     "scripts/**",
     "assets/**",
     "!**/__pycache__/**",

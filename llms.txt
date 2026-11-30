@@ -7,6 +7,13 @@
 - 安装与快速开始：https://github.com/xingwang0/chemometrics-agent-skill/blob/main/README.md
 - 最近发布：https://github.com/xingwang0/chemometrics-agent-skill/releases
 
+## 工具（agent 优先用这些，省上下文）
+
+- 自检：`python tools/check.py`（内部 63 项，全绿 2 行）
+- 数据接诊：`python tools/intake.py --data X --target Y`（回答「5 个关键问题」+ 给命令，不训练）
+- 跑完看结果：`python tools/brief.py --run-dir runs/<id>`（≤60 行，与 report.md 逐字同源）
+- 查文档/错误码/图表目录：`python tools/docq.py --toc | <关键词> | --error E-CFG-045 | --figures | --tables`
+
 ## 它回答什么问题
 
 - 同一样品测了多次，随机划分为什么是数据泄漏，应该怎么分组：`references/validation-protocols.md`

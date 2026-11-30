@@ -303,6 +303,7 @@ python run_pipeline.py --config <json> [--data <表>] [--out <目录>]
 | `E-CFG-030` | 同一 run 目录被另一套 task/data/models 复用（会覆盖 config.resolved.json） |
 | `E-CFG-031` | 多目标 + `--no-fanout` 却要跑 interp/perm/ad/report（单目录无法容纳多个目标） |
 | `E-CFG-032` | 配置文件里的预算项（repeats/n_perm/…）被 `--budget` 改写（附被改的键与原值） |
+| `E-CFG-033` | 模型的 `n_iter` 被 `--budget` 压低（附模型名与原值）。想保留就显式 `--set models.N.n_iter=原值`，或去掉 `--budget` |
 | `E-CFG-040` | `runtime.seed_scheme` 不是 `legacy` / `per_model`（默认 legacy） |
 | `E-CFG-041` | `preprocess.stratify_sampling` 不是布尔值（默认 false） |
 | `E-CFG-042` | `holdout_random` 配了 `repeats>1`：会混合多个划分的测试集、口径静默改变（v1.1.1 起直接拒绝） |
@@ -329,6 +330,7 @@ python run_pipeline.py --config <json> [--data <表>] [--out <目录>]
 | `E-CFG-044` | `report.precision_profile` 取值不是 `paper` / `compact` |
 | `E-CFG-045` | `permutation.mode=full`（未实现）或取值非法。full 会让报告写出「每轮重搜超参」这句没执行过的协议，故直接拒绝 |
 | `E-CFG-046` | 列表字段被降级成标量（`--set data.drop_cols=time` 等）。字符串会被 `roles.update()` 按**字符**拆开，等于没删 → 目标泄漏。改用 `--set-remove` 或 JSON 列表 |
+| `E-CFG-047` | `evaluation.metrics` 里有无法识别的指标名（附最接近的候选名与当前任务可用指标）。旧实现静默丢弃，指标表会少一列而无人发现 |
 
 ---
 

@@ -55,6 +55,16 @@ scipy 1.18 静默接受偶数窗口，但偶数窗口的 SG 中心不唯一。�
 
 `strategy=loo_batch` 或 `holdout_batch` 必须有 `data.batch_col`。
 
+### `E-CFG-033 模型的 n_iter 被 --budget 降级`
+
+`--budget fast` 会把 random 搜索的 `n_iter` 压到 15（standard/thorough 更高）。这是**预期行为**，
+但意味着候选数变了，与之前的 run 不可逐位对拍。要保留原值：`--set models.4.n_iter=40`，或去掉 `--budget`。
+
+### `E-CFG-047 evaluation.metrics 里有无法识别的指标名`
+
+指标名写错（`R2` / `RMSE` / `F1`）会被拒绝，报错里给最接近的候选名与当前任务可用指标。
+以前是静默丢弃 → 指标表少一列、正文引用一个不存在的字段。按报错改名即可。
+
 ### `--set` 不生效
 
 值的类型是推断的：`--set split.repeats=10` 得到 int；

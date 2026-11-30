@@ -2,6 +2,43 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 
+## [Unreleased]
+
+主题：**把「靠 agent 读文件/自己算」的环节换成只读脚本**，单次任务的上下文从 ~60–90 KB 降到
+~15–20 KB；`scripts/` 零改动，`code_sha256` 不变，所有已有 run 的 `--resume` 仍然命中，
+`cv/` 等产物逐字节不变。
+
+### 新增
+
+- `tools/check.py`：自检静音封装。全绿打 2 行（原 63 项 × 2 行 = 129 行）；失败时只列失败项。
+  只读 `selfcheck.py --json-out` 的结果，不复制断言。
+- `tools/intake.py`：数据接诊。只给一个数据文件就回答「拿到数据先问 5 个问题」——独立样品数、
+  重复测量、批次/日期候选、时序嫌疑、回归/分类、需要外推 —— 并给出建议配置与 `--dry-run` 命令。
+  不训练、不写 run 目录；分组键**只认显式指定与名称命中**，其余只报「疑似」（猜错分组键会改变 CV 结果）。
+- `tools/brief.py`：跑完的结论摘要（≤60 行）。结论句**直接从 `report.md` 抽取**，与报告逐字同源；
+  门禁/阶段/模型排名读落盘 JSON 与 CSV；支持多目标 fan-out 与 `--predictions` 预测表摘要。
+- `tools/docq.py`：文档/错误码/图表目录检索。`--toc`（13 行）、关键词查小节（带 `file:line`）、
+  `--error E-XXX-000`（按代码里的抛错点定位，比文档表更不会漂移）、`--figures/--tables`
+  （从 `sml.plots.FIGURE_INDEX` 与 `report.build_tables` 的常量重新生成）。
+- `tools/_selftest.py`：17 项断言，证明四个工具与报告同源、不自己编数字。
+
+### 变更
+
+- `SKILL.md` 386 行 / 30.8 KB → 268 行 / 20.5 KB：删除 v1.2.x 与 v1.1.1 的历史变更表
+  （已在 `CHANGELOG.md` 完整记录，只保留「旧 run 须 `--stages ad,report` 重出」这条影响结果的），
+  新增「省 token 的执行顺序（强制）」，`references` 索引表改为 `docq.py --toc`（不会再过期）。
+  红线 10 条、六阶段 Gate 6 条、降级措辞 6 条、不适用场景 4 条逐条保留。
+- `AGENTS.md`、`llms.txt`：路由表加 `tools/`，明确「不要 Read 原始数据文件 / 不要通读 report.md /
+  不要整份读 references / 不要改写已生成的 Methods」。
+- `package.json`：`files` 白名单加 `tools/**`。
+
+### 修复（只改文档）
+
+- `references/config-schema.md` 错误码表补 `E-CFG-033`（`--budget` 压 `n_iter`）与
+  `E-CFG-047`（指标名拼错）——代码里有、表里一直没有。
+- `references/troubleshooting.md` 同步补这两条。
+- `figures/F1..F8` → `F1..F9`（分类任务有 F9 混淆矩阵）。
+
 ## [1.2.12] - 2026-11-29
 
 ### 新增

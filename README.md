@@ -104,6 +104,21 @@ python scripts/run_pipeline.py --config assets/config/regression_spectra.json \
 
 `selfcheck` 全绿之前不要碰真实数据——它失败的方式不是报错，而是给你一份看起来很漂亮的错数字。
 
+### 四个只读辅助脚本（`tools/`，不参与复现哈希）
+
+管线算数是全自动的，真正费上下文的是「知道该干什么、刚才发生了什么」。这四个脚本就是干这个的，
+它们**只读产物、只打印**，加进来不改变任何一次 run 的结果，也不影响旧 run 的 `--resume`：
+
+```bash
+python tools/check.py                                          # 自检：全绿只打 2 行（原 129 行）
+python tools/intake.py --data your_data.xlsx --target 水分       # 摸底 + 直接给出该跑的命令
+python tools/brief.py --run-dir runs/v1                        # 跑完看这个：≤60 行结论
+python tools/docq.py --toc                                     # 该读哪个文档 / --error E-CFG-045 查报错
+```
+
+`brief.py` 的句子与 `report.md` **逐字同源**（直接抽取，不重新生成），所以它不会和报告各说一套；
+`intake.py` 只给「建议（需确认）」，不写配置、不替你开跑。详见 `tools/README.md`。
+
 ## 四个预设
 
 | 配置 | 场景 |
