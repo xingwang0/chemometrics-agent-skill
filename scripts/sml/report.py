@@ -96,10 +96,15 @@ def ad_verdict_summary(ad_eval: dict | None) -> dict:
         state = "all_effective"
     elif tested == 0:
         state = "untested"
-    elif not eff and not rev and not con and len(no) == n:
-        state = "none_effective"
-    elif not eff and not rev and len(con) == n:
+    elif not eff and len(con) == n:
         state = "all_conflict"
+    elif not eff:
+        # 没有任何一个模型显示「域外误差显著更高」，就属于「未验证有效」；
+        # 其中可能混着 no_difference 与 reversed，具体构成由结论句点名。
+        # 旧逻辑要求 no_difference 占满全部才给 none_effective，于是
+        # 【0 个有效 + 2 个方向相反 + 1 个无差异】被归成 mixed，摘要写成
+        # 「部分模型上适用域能区分出更差的预测」——与 0 个有效的事实相反。
+        state = "none_effective"
     else:
         state = "mixed"
     return {"available": True, "state": state, "n": n, "effective": eff,
@@ -115,7 +120,18 @@ def ad_conclusion_summary_zh(sm: dict, task: str = "regression") -> str:
         return (f"域外样品的{what}显著高于域内样品（按独立样品聚合的秩检验），"
                 f"表明在当前特征空间下定义的适用域能够识别出可靠性较低的预测。")
     if state == "none_effective":
-        return f"域内与域外样品的{what}无显著差异，当前适用域判据未能区分出可靠性较低的预测。"
+        if not sm.get("reversed") and not sm.get("conflict"):
+            return f"域内与域外样品的{what}无显著差异，当前适用域判据未能区分出可靠性较低的预测。"
+        parts = []
+        if sm.get("no_difference"):
+            parts.append(f"{len(sm['no_difference'])} 个（{'、'.join(sm['no_difference'])}）无显著差异")
+        if sm.get("reversed"):
+            parts.append(f"{len(sm['reversed'])} 个（{'、'.join(sm['reversed'])}）方向相反"
+                         f"（域外{what}反而更低）")
+        if sm.get("conflict"):
+            parts.append(f"{len(sm['conflict'])} 个（{'、'.join(sm['conflict'])}）口径冲突")
+        return (f"所有模型均未显示域外{what}显著更高：" + "；".join(parts)
+                + "；当前适用域判据不能作为域外筛选或外推声明的依据。")
     if state == "all_conflict":
         return ("适用域有效性检验在各模型上均出现口径冲突（秩方向与均值方向相反），"
                 "无法据此宣称该判据能筛出低可靠预测。")
@@ -141,8 +157,22 @@ def ad_conclusion_summary_en(sm: dict, task: str = "regression") -> str:
                 f"specimens (rank test on per-specimen aggregates), indicating that the domain "
                 f"definition identified the less reliable predictions.")
     if state == "none_effective":
-        return (f"The {what} inside and outside the domain did not differ significantly, so the "
-                f"present domain criterion did not isolate the less reliable predictions.")
+        if not sm.get("reversed") and not sm.get("conflict"):
+            return (f"The {what} inside and outside the domain did not differ significantly, so the "
+                    f"present domain criterion did not isolate the less reliable predictions.")
+        parts = []
+        if sm.get("no_difference"):
+            parts.append(f"{len(sm['no_difference'])} ({', '.join(sm['no_difference'])}) "
+                         f"showed no significant difference")
+        if sm.get("reversed"):
+            parts.append(f"{len(sm['reversed'])} ({', '.join(sm['reversed'])}) pointed in the "
+                         f"opposite direction (lower out-of-domain {what})")
+        if sm.get("conflict"):
+            parts.append(f"{len(sm['conflict'])} ({', '.join(sm['conflict'])}) were inconclusive")
+        return ("None of the models showed a significantly higher out-of-domain " + what + ": "
+                + "; ".join(parts)
+                + "; the domain criterion therefore cannot be used to screen out unreliable "
+                  "predictions or support an extrapolation claim.")
     if state == "all_conflict":
         return ("The domain validity test was inconclusive for every model (the rank-based and "
                 "mean-based directions disagreed), so no claim is made that the criterion "
@@ -1167,9 +1197,13 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
                        "均值方向相反）：本研究不宣称该判据能筛出低可靠预测，"
                        "域外样品的外推可靠性无法结论。")
         elif _sm_lim["state"] == "none_effective":
-            lim.append(f"适用域检验显示域内与域外样品的{_what}无显著差异，"
-                       "当前适用域判据未能识别出可靠性较低的预测；"
-                       "因此本研究不对域外样品的外推可靠性作出结论。")
+            if _sm_lim.get("reversed") or _sm_lim.get("conflict"):
+                lim.append(ad_conclusion_summary_zh(_sm_lim, ds.task)
+                           + " 因此本研究不对域外样品的外推可靠性作出结论。")
+            else:
+                lim.append(f"适用域检验显示域内与域外样品的{_what}无显著差异，"
+                           "当前适用域判据未能识别出可靠性较低的预测；"
+                           "因此本研究不对域外样品的外推可靠性作出结论。")
     if perm and perm.get("fixed_hyperparams"):
         lim.append("Y-randomization 采用固定超参（保守估计），未对每轮置换重做内层调参。")
     _dup_cross = int((audit.get("summary") or {}).get("duplicate_rows_cross_group") or 0)
@@ -1189,6 +1223,10 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
         lim.append("数据中存在多个共现的 0/1 标签列（疑似多标签）：本次只对单个目标建模，"
                    "其余标签列可能仍留在特征矩阵中，指标可能偏乐观；本技能不含 Hamming loss、"
                    "subset accuracy、mAP 等多标签指标，论文中不得声称完成了多标签学习。")
+    if ("image_pixels", "warn") in _scope_hits:
+        lim.append("特征疑似展平的图像像素（列名为 0..P-1、取值 0–255 的整数且 P 为完全平方数）："
+                   "本技能把每个像素当独立变量，没有卷积或空间邻接；文中的「波段」重要性、"
+                   "适用域与系数稳定性不可解释为光谱波段或图像空间贡献，图像任务应改用图像模型。")
     if (ad_eval and ad_eval.get("per_model")) or _read_json_if(ctx.run_dir, "interp/interp.json"):
         lim.append("适用域（T²/Q/kNN/leverage）与重要性（置换/系数/VIP/SHAP）均在**全量数据**上拟合，"
                    "属 in-sample 描述性分析：它们只用于划定域边界与解释模型，"
@@ -1256,9 +1294,13 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
                 f"- 交叉验证性能（**池化 OOF 口径**）：R² = {_fmt(block.get('r2'), 3)}，"
                 f"RMSE = {_fmt(block.get('rmse'), 4)}，MAE = {_fmt(block.get('mae'), 4)}，"
                 f"RPD = {_fmt(block.get('rpd'), 2)}")
+            if n_deg > 0:
+                why = (f"（<3 个；其中退化折 {n_deg} 个：测试样品 <2 或单类、指标为 NaN，"
+                       f"会被 nanmean 跳过）")
+            else:
+                why = "（<3 个；本次没有退化折，折数少是划分策略本身决定的，如留一批次 / 留一法）"
             lines.append(
-                f"- ⚠️ **折均值口径不可用**：有效折仅 {n_ok}/{n_ok + n_deg}"
-                f"（其余为退化折：测试样品 <2、指标为 NaN，会被 nanmean 跳过）。"
+                f"- ⚠️ **折均值口径不可用**：有效折只有 {n_ok} 个{why}。"
                 f"折均值 R² = {_fmt(block.get('r2_fold_mean'), 3)} 只来自这 {n_ok} 个折，**不要在论文里引用**。")
         else:
             lines.append(f"- 交叉验证性能：R² = {_fmt(block.get('r2'), 3)} ± {_fmt(block.get('r2_sd'), 3)}，"
@@ -1275,7 +1317,8 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
         best_line = _best_model_line(block, best_model)
         block["_best_line"] = best_line
         lines.append(best_line)
-        lines.append(f"- 交叉验证性能：AUROC = {_fmt(block.get('auc'), 3)}，"
+        _pool_tag = "（**池化 OOF 口径**）" if block.get("basis") == "pooled" else ""
+        lines.append(f"- 交叉验证性能{_pool_tag}：AUROC = {_fmt(block.get('auc'), 3)}，"
                      f"平衡准确率 = {_fmt(block.get('balanced_accuracy'), 3)}，"
                      f"F1(macro) = {_fmt(block.get('f1_macro'), 3)}，MCC = {_fmt(block.get('mcc'), 3)}")
         _rep = tables.get("T7b_class_report")
@@ -1395,7 +1438,13 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
                 return base
             unit = spec.unit if spec.unit is not None else tunit
             suf = present.unit_suffix(unit, "md")
-            return f"{base} ({suf})" if suf else base
+            if not suf:
+                return base
+            # unit_suffix 对「未指定」返回自带括号的 "（单位未指定）"；不要再套一层括号，
+            # 否则表头会变成 "rmse (（单位未指定）)" / "rmse (sd) (（单位未指定）)"。
+            if suf.startswith("（") and suf.endswith("）"):
+                return f"{base} {suf}"
+            return f"{base} ({suf})"
 
         head = [_head(c) for c in t.columns]
 
@@ -1419,8 +1468,18 @@ def build_report(ctx, best_model: str, block: dict, tables: dict, figures: dict,
         lines.append("")
         if pooled_rows.any():
             names = "、".join(sorted(summary.loc[pooled_rows, "model"].astype(str)))
-            lines.append(f"> † **这些行的折均值不可用**（{names}）：有效折不足 3 个，其余折为退化折"
-                         f"（测试样品 <2、指标为 NaN，被 nanmean 跳过）。"
+            sub_p = summary.loc[pooled_rows]
+            n_ok_col = sub_p["n_folds_ok"] if "n_folds_ok" in sub_p.columns else pd.Series([np.nan])
+            n_ok_vals = [int(v) for v in pd.to_numeric(n_ok_col, errors="coerce").dropna()]
+            n_ok_txt = (str(min(n_ok_vals)) if n_ok_vals and min(n_ok_vals) == max(n_ok_vals)
+                        else f"{min(n_ok_vals)}–{max(n_ok_vals)}" if n_ok_vals else "<3")
+            n_degen = (int(pd.to_numeric(sub_p["n_folds_degenerate"], errors="coerce").fillna(0).sum())
+                       if "n_folds_degenerate" in sub_p.columns else 0)
+            if n_degen > 0:
+                why = f"其中退化折 {n_degen} 个（测试样品 <2 或单类，指标为 NaN，被 nanmean 跳过）"
+            else:
+                why = "本次没有退化折；折数少是划分策略本身决定的（留一批次 / 留一法 / 确定性划分）"
+            lines.append(f"> † **这些行的折均值不可用**（{names}）：有效折只有 {n_ok_txt} 个（<3 个，{why}）。"
                          f"它们的性能以 `r2 (池化)` / `rmse (池化)` 两列为准，`r2`/`rmse` 的 `_mean/_sd` 仅备查。")
             lines.append("")
         if "prep_mix" in summary.columns:

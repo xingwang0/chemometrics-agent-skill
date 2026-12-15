@@ -58,7 +58,7 @@ python run_pipeline.py --config <json> [--data <表>] [--out <目录>]
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `type` | `regression`\|`classification` | `regression` | 任务类型 |
-| `target` | list[str] | `["y"]` | 目标列；回归可多列（逐目标建模），分类只能 1 列 |
+| `target` | list[str] | `["y"]` | 目标列；回归与分类都可多列。多列时默认按目标拆成独立子 run（分类=每个目标一个独立分类模型，非多标签联合学习）；`--no-fanout` 单目录模式下分类只能 1 列（`E-IO-022`） |
 | `positive_label` | str\|null | null | 分类的阳性类；null 时取排序后最后一个 |
 | `label_order` | list[str]\|null | null | 显式指定类别顺序（避免排序把"合格/不合格"颠倒） |
 
@@ -331,6 +331,7 @@ python run_pipeline.py --config <json> [--data <表>] [--out <目录>]
 | `E-CFG-045` | `permutation.mode=full`（未实现）或取值非法。full 会让报告写出「每轮重搜超参」这句没执行过的协议，故直接拒绝 |
 | `E-CFG-046` | 列表字段被降级成标量（`--set data.drop_cols=time` 等）。字符串会被 `roles.update()` 按**字符**拆开，等于没删 → 目标泄漏。改用 `--set-remove` 或 JSON 列表 |
 | `E-CFG-047` | `evaluation.metrics` 里有无法识别的指标名（附最接近的候选名与当前任务可用指标）。旧实现静默丢弃，指标表会少一列而无人发现 |
+| `E-CFG-048` | 配置里有 schema 之外的键（`--set` 拼错键名或配置文件多写字段）。旧实现静默写入死键、不生效也不报错；下划线前缀键（`_comment` 等）放行；合法键见本文件 |
 
 ---
 

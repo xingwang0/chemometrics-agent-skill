@@ -2,6 +2,68 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 
+## [1.2.14] - 2026-12-15
+
+主题：**用 12 套公开数据把「审稿级」口径做实**——修复预测缺失值崩溃、AD 汇总结论误述、单类分类漏检、
+未知配置键静默失效等问题，并补齐 intake / brief / 预测 / 多目标分类口径。
+
+> **升级注意**：1.2.14 起 `scripts/` 多处修正，`__version__` 同步改变，`code_sha256` 随之改变；
+> 1.2.13 及更早的 run 用 `--resume` 会判失效。要复用旧结果，用 `--run-dir <旧 run> --stages report`
+> 只重出报告，`cv/` 产物不受影响。
+
+### 修复
+
+- **审计时间轴误判**：`detect_scope_issues` 不再把数值列（如整数年份码 `model_year` 70–82）交给
+  `pd.to_datetime`（会被当纳秒时间戳解析成 1970 年并把按年排序的横截面数据判成时序）；只解析
+  datetime dtype 或含日期形态的文本列；时点数改用 `nunique()`。
+- **含缺失时共线性诊断静默失效**：`_collinearity` 先按列中位数填补 NaN 再算 SVD/相关阵；
+  「无法计算」的原因不再一律写成「常数特征过多」。
+- **`--budget fast` 反向放大成本**：budget 对数值旋钮取 `min(用户值, budget 值)`，
+  不再把已更小的 `n_perm` / `bootstrap.n` / `interp.perm_repeats` / `repeats` 调大。
+- **分类 OOF 硬标签口径统一**：`oof_predictions.csv` 的 `y_pred` 改为与指标相同的硬标签
+  （二分类 `proba>=0.5`、多分类 `argmax(proba)`），修复 SVC(probability=True) 的
+  `predict()` 与指标个别行不一致导致「从 OOF 重算对不上」。
+- **`brief` pooled 口径混用**：`metric_basis=pooled` 时模型行改用池化列（r2/rmse/rpd 或
+  auc/bacc）与池化 CI 配对；「有效折仅 N/N（其余为退化折…）」文案在无退化折时不再自相矛盾
+  （report §一 与 §四同步修正）。
+- **审计 critical 门禁**：`run_pipeline.py` 在 `audit` 之后发现 critical 时以 `E-GATE-001`
+  拦截后续 stage（含多目标子 run），确认接受风险可加 `--allow-critical`。
+- **dry-run 折数显示**：`holdout_batch`=1 折、`loo_batch`=批次数（此前打印 cfg 的 outer 折数）。
+- **`intake.py`**：时序建议命令改为 `holdout_batch` + 最后一个批次值；非数值丢弃计数排除
+  id/target/批次角色列；整数编码类别目标在目标行显示分类与计数（不再「目标=回归、任务=分类」）；
+  光谱单位只在明确区间/整数步长时标 nm，否则标「cm-1 或 nm（待确认）」。
+- **报告表头双括号**：未指定 `target_unit` 时表头写 `rmse （单位未指定）` 而非 `rmse (（单位未指定）)`；
+  `tables/T*.csv` 文档清单按实际（回归 10 张 / 分类 12 张）更新。
+- **图像像素场景告警**：审计新增 `image_pixels` 启发式（列名 0..P-1、0–255 整数、P 为完全平方），
+  report 局限自动写入「像素被当波段、解释性产物不可引用」。
+- **预测新样品含缺失值时崩溃**：`predict_frame` 的中位数回填写入 pandas 3 的只读 numpy 视图，
+  任一缺失/非数值特征抛 `ValueError: assignment destination is read-only`；改为显式取可写副本
+  （`tools/_selftest.py` 增 1 项回归，实际可跑满 16→17 项）。
+- **AD 汇总结论在「0 个有效 + 方向相反」时误述**：`ad_verdict_summary` 把
+  `0 effective / 1 no_difference / 2 reversed` 归为 mixed，摘要写成「部分模型上适用域能区分出
+  更差的预测」。现在只要没有任何模型有效即判 `none_effective` 并点名方向相反/无差异；
+  `stage_ad` 写出的 `ad_eval.conclusion` 与 report/Methods/limitations 共用同一汇总函数。
+- **单类分类绕过校验**：`label_order` 预列多个类别但数据只剩 1 类时，`_encode_target` 曾放行，
+  到 CV 的 `roc_auc/log_loss` 才抛 traceback；现在直接报 `E-IO-010`。
+- **`intake.py` 三处**：① 同时存在逐行时间戳与现成粗粒度批次（如 `date` 与 `batch=day`）时，
+  取最粗的批次做 `holdout_batch`，不再只留最后 1 行；② 生成命令里的时间戳值含空格时加引号，
+  可直接复制执行；③ `--json` 时把读表日志改送 stderr，GBK 回退不再污染 JSON。
+- **`brief` 折均值硬配池化 CI**：当某模型折均值落在池化 bootstrap 区间外（退化折/折间差异大）时，
+  改为同时给出池化点估计与该区间，避免「点估计不在置信区间内」。
+- **分类池化摘要口径**：`metric_basis=pooled` 时 §一 的「交叉验证性能」也标注「池化 OOF 口径」
+  （与回归分支一致）。
+- **多目标门禁退出码**：父进程不再把子 run 的 `E-GATE-001` 退出码 2 压成 1。
+- **CV 启动日志折数**：`holdout_batch` / `loo_batch` 的「外层 N 折」改用真实折数，与 dry-run 一致。
+- **未知配置键静默死键**：`validate_config` 新增 `E-CFG-048`，顶层/二级/固定三级/模型条目里
+  schema 之外的键直接报错（`--set no.such.key=1` 不再被写进 resolved 配置）；下划线前缀注释键
+  （`_comment` 等）与 `data.exclude_from_features`、`runtime.seed_scheme`、
+  `preprocess.stratify_sampling`、模型 `required` 等可选键放行。
+- **多目标分类口径文档**：明确默认 fan-out 下分类多列 = 每个目标独立分类模型（binary relevance），
+  不等同于多标签联合学习；`E-IO-022` 改为只说明 `--no-fanout` 单目录模式装不下多目标分类，
+  与 `SKILL.md` / `references/data-format.md` / `references/config-schema.md` 对齐。
+- **Parquet 缺引擎报错**：环境没有 `pyarrow`/`fastparquet` 时 `read_table` 抛
+  `E-IO-002`（提示可选依赖与替代格式），不再向上抛原始 `ImportError`。
+
 ## [1.2.13] - 2026-11-30
 
 主题：**把「靠 agent 读文件/自己算」的环节换成只读脚本**，单次任务的上下文从 ~60–90 KB 降到

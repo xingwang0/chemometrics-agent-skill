@@ -212,7 +212,14 @@ def read_table(
             kwargs["encoding"] = "gb18030"
             df = pd.read_csv(p, **kwargs)
     elif suffix in (".parquet",):
-        df = pd.read_parquet(p)
+        try:
+            df = pd.read_parquet(p)
+        except ImportError as exc:  # 缺 pyarrow / fastparquet
+            _detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            raise ConfigError(
+                "E-IO-002",
+                "读取 Parquet 失败：需要可选依赖 pyarrow 或 fastparquet（当前环境未安装）；"
+                f"安装后重试，或另存为 CSV/Excel。原始错误：{_detail}") from exc
     else:
         raise ConfigError("E-IO-003", f"不支持的数据格式：{suffix}")
     if df.empty:
@@ -329,6 +336,11 @@ def _encode_target(raw: pd.Series, cfg: dict) -> tuple[np.ndarray, str, list[str
 
     order = cfg["task"].get("label_order")
     labels = list(pd.unique(raw.astype(str)))
+    # label_order 可以比实际出现的类别多（例如预先列出全部等级），所以 classes 的长度
+    # 不能代表数据里真有多个类别。只出现一个类别时，后续所有分类指标都会在
+    # roc_auc/log_loss 里抛 "only one label"，这里必须提前给出可照着改的配置错误。
+    if len(labels) < 2:
+        raise ConfigError("E-IO-010", f"分类任务至少需要 2 个类别，当前数据只有 {labels}")
     if order:
         missing = [v for v in labels if v not in [str(o) for o in order]]
         if missing:
@@ -557,10 +569,14 @@ def load_dataset(cfg: dict, path: str | Path | None = None) -> tuple[Dataset, pd
     batch = df[batch_col].astype(str).to_numpy() if batch_col else None
     replicate = df[rep_col].to_numpy() if rep_col else None
 
-    # ---- 目标（支持多目标回归；多目标分类无意义，直接拒绝） ----
+    # ---- 目标（多目标默认走 fan-out，每个子 run 只剩一个目标；单目录装不下多目标分类） ----
     target_names = [str(t) for t in cfg["task"]["target"]]
     if cfg["task"]["type"] == "classification" and len(target_names) > 1:
-        raise ConfigError("E-IO-022", "分类任务只支持单个目标列；多标签请先自行处理")
+        raise ConfigError(
+            "E-IO-022",
+            "单目录模式（--no-fanout）下一次只能跑一个分类目标；"
+            "多目标分类请用默认 fan-out（每个目标独立建模，不等同于多标签联合学习），"
+            "或把 task.target 改成单列。")
     targets_dict: dict[str, np.ndarray] = {}
     task, classes, pos, label_map = "regression", None, None, {}
     for tname in target_names:

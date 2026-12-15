@@ -497,7 +497,16 @@ def _apply_budget(cfg: dict, budget: str) -> dict:
     for key, val in BUDGETS[budget].items():
         if key.startswith("runtime._"):
             continue
-        out = apply_overrides(out, [f"{key}={json.dumps(val)}" if isinstance(val, str) else f"{key}={val}"])
+        # budget 是「成本上限」，只能把旋钮调小、不能把用户刻意调小的值反向调大。
+        # 旧实现无条件覆盖：配置 n_perm=50 / bootstrap.n=200 / interp.perm_repeats=3
+        # 在 --budget fast 下反而被升到 100 / 500 / 5，cost 不降反增。
+        cur = _get_path(out, key)
+        new_val = val
+        if (isinstance(cur, (int, float)) and not isinstance(cur, bool)
+                and isinstance(val, (int, float)) and not isinstance(val, bool)):
+            new_val = min(cur, val)
+        out = apply_overrides(
+            out, [f"{key}={json.dumps(new_val)}" if isinstance(new_val, str) else f"{key}={new_val}"])
     # 树模型的 n_iter 按 budget 缩放（用户在配置里显式写了更大值则保留较小者）
     for model in out.get("models", []):
         if model.get("search_type") == "random":
@@ -509,9 +518,88 @@ def _apply_budget(cfg: dict, budget: str) -> dict:
 # --------------------------------------------------------------------------- #
 # 校验
 # --------------------------------------------------------------------------- #
+# 配置 schema 里合法的第二层键（DEFAULTS 之外的少量可选开关）与固定的第三层字典。
+# 未在这里的键会被 validate_config 判为 E-CFG-048——旧实现允许 --set 任意造键，
+# 拼错一个键名不会报错、也不会生效，数字却照常产出。
+_CONFIG_SECTION_KEYS: dict[str, set[str]] = {
+    "task": set(DEFAULTS["task"]),
+    "data": set(DEFAULTS["data"]) | {"exclude_from_features"},
+    "split": set(DEFAULTS["split"]),
+    "preprocess": set(DEFAULTS["preprocess"]) | {"stratify_sampling"},
+    "evaluation": set(DEFAULTS["evaluation"]),
+    "permutation": set(DEFAULTS["permutation"]),
+    "ad": set(DEFAULTS["ad"]),
+    "interp": set(DEFAULTS["interp"]),
+    "report": set(DEFAULTS["report"]),
+    "runtime": set(DEFAULTS["runtime"]) | {"seed_scheme", "out", "budget"},
+}
+_CONFIG_FIXED_SUBSCHEMAS: dict[tuple[str, str], set[str]] = {
+    ("split", "outer"): set(DEFAULTS["split"]["outer"]),
+    ("split", "inner"): set(DEFAULTS["split"]["inner"]),
+    ("evaluation", "bootstrap"): set(DEFAULTS["evaluation"]["bootstrap"]),
+    ("data", "long_cols"): set(DEFAULTS["data"]["long_cols"]),
+    ("data", "wavelength_axis"): {"start", "stop", "step", "unit"},
+}
+_CONFIG_MODEL_KEYS: set[str] = set(DEFAULTS["models"][0]) | {"fixed", "n_iter", "required"}
+_CONFIG_CANDIDATE_KEYS: set[str] = {"name", "steps"}
+
+
+def unknown_config_keys(cfg: dict) -> list[str]:
+    """返回配置里不在 schema 内的键（下划线开头视为注释/内部字段，跳过）。"""
+    unknown: list[str] = []
+
+    def _skip(k: Any) -> bool:
+        return str(k).startswith("_")
+
+    for k, v in (cfg or {}).items():
+        if _skip(k):
+            continue
+        if k not in DEFAULTS:
+            unknown.append(str(k))
+            continue
+        if k in _CONFIG_SECTION_KEYS and isinstance(v, dict):
+            allowed = _CONFIG_SECTION_KEYS[k]
+            for sk in v:
+                if _skip(sk) or sk in allowed:
+                    continue
+                unknown.append(f"{k}.{sk}")
+            for (top, sub), allowed_sub in _CONFIG_FIXED_SUBSCHEMAS.items():
+                if top == k and isinstance(v.get(sub), dict):
+                    for ssk in v[sub]:
+                        if _skip(ssk) or ssk in allowed_sub:
+                            continue
+                        unknown.append(f"{k}.{sub}.{ssk}")
+            if k == "preprocess":
+                for i, cand in enumerate(v.get("candidates") or []):
+                    if not isinstance(cand, dict):
+                        continue
+                    for ck in cand:
+                        if _skip(ck) or ck in _CONFIG_CANDIDATE_KEYS:
+                            continue
+                        unknown.append(f"preprocess.candidates[{i}].{ck}")
+        if k == "models" and isinstance(v, list):
+            for i, spec in enumerate(v):
+                if not isinstance(spec, dict):
+                    continue
+                for mk in spec:
+                    if _skip(mk) or mk in _CONFIG_MODEL_KEYS:
+                        continue
+                    unknown.append(f"models[{i}].{mk}")
+    return unknown
+
+
 def validate_config(cfg: dict) -> list[str]:
     """返回 warning 列表；致命问题抛 ConfigError。"""
     warnings: list[str] = []
+
+    unknown = unknown_config_keys(cfg)
+    if unknown:
+        raise ConfigError(
+            "E-CFG-048",
+            f"配置里有 {len(unknown)} 个无法识别的键：{unknown[:8]}{' …' if len(unknown) > 8 else ''}。\n"
+            f"  旧实现会把这些键静默写进 resolved 配置（拼错的键不会生效，数字照常产出）；\n"
+            f"  请核对 `--set`/配置文件里的键名，合法键见 references/config-schema.md。\n"
+            f"  带下划线前缀的键（如 _comment）作为注释/内部字段放行。")
 
     # ---- 列表字段必须是列表（放在最前：后面的 .get/.iter 都假设它们可迭代） ----
     # `--set` 对列表是整体替换，`--set data.drop_cols=time` 会把列表降级成字符串，

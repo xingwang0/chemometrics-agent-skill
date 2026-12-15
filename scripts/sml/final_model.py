@@ -154,7 +154,9 @@ def predict_frame(run_dir: str | Path, df: pd.DataFrame, use_ad: bool = True) ->
             f"新样品表缺少 {len(missing)} 个训练特征（前 10 个：{missing[:10]}）。"
             f"特征必须与训练时完全一致；列名/顺序不要手工改。",
         )
-    X = df[feats].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+    # pandas 3.0 的 copy-on-write 下 to_numpy() 可能返回只读视图；下面要按训练集
+    # 中位数回填缺失，必须拿到可写副本，否则新样品只要有一个缺失/非数值就会崩。
+    X = df[feats].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64, copy=True)
     med = np.asarray(payload.get("impute_median", []), dtype=np.float64)
     if med.size == X.shape[1]:
         inds = np.where(~np.isfinite(X))

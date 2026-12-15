@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import sys
@@ -75,7 +77,16 @@ def _is_spectral_cols(cols: list) -> tuple[list, float | None, float | None, flo
     diffs = np.diff(vals)
     step = float(np.median(diffs)) if len(diffs) else None
     even = bool(len(diffs) and np.allclose(diffs, step, rtol=1e-3, atol=1e-9))
-    unit = "cm-1" if vals[0] > 2000 else "nm"
+    # 单位只做保守推断：明确 >2000 才是 MIR 波数；190–2500 且为整数步长才按 UV-Vis/NIR 波长(nm)；
+    # 899–1802 这类区间与 3.86 这样的非整数步长可能是 FTIR 波数也可能是 NIR 波长，不硬标成 nm。
+    if vals[-1] > 2000:
+        unit = "cm-1"
+    elif vals[0] >= 190 and vals[-1] <= 2500 and step is not None and abs(step - round(step)) < 0.05:
+        unit = "nm"
+    elif vals[-1] <= 190:
+        unit = "未知单位"
+    else:
+        unit = "cm-1 或 nm（待确认）"
     return nums, vals[0], vals[-1], step if even else None, unit
 
 
@@ -158,6 +169,11 @@ def _folds(n_groups: int) -> tuple[int | None, str]:
     return 5, f"独立样品 {n_groups} > 30 → 外层 5 折（SKILL.md 规则）"
 
 
+def _quote_value(v: str) -> str:
+    """Shell-quote a value for generated --set commands (only when it contains whitespace)."""
+    return f"'{v}'" if any(ch.isspace() for ch in str(v)) else str(v)
+
+
 def _preset(name: str) -> dict:
     """读预设文件，用于判断"预设里的角色列在不在你的表头里"。"""
     try:
@@ -169,7 +185,7 @@ def _preset(name: str) -> dict:
 def main() -> int:
     setup_console()
     ap = argparse.ArgumentParser(description="数据接诊：5 个问题 + 建议命令")
-    ap.add_argument("--data", required=True, help="csv/txt/tsv/xlsx/parquet")
+    ap.add_argument("--data", required=True, help="csv/txt/tsv/xlsx/parquet（parquet 需 pyarrow/fastparquet）")
     ap.add_argument("--target", default=None, help="目标列名；不给则只列候选")
     ap.add_argument("--task", default="auto", choices=["auto", "regression", "classification"])
     ap.add_argument("--sample-hint", default=None, help="指定分组键（sample_id）")
@@ -179,7 +195,15 @@ def main() -> int:
 
     path = Path(args.data)
     try:
-        df = read_table(path, sheet=args.sheet)
+        if args.json:
+            # 读表层会向 stdout 打编码回退等日志；--json 的输出必须是纯 JSON，
+            # 否则 json.load(stdout) 直接失败。日志改丢到 stderr。
+            with contextlib.redirect_stdout(io.StringIO()) as _buf:
+                df = read_table(path, sheet=args.sheet)
+            if _buf.getvalue().strip():
+                print(_buf.getvalue().strip(), file=sys.stderr)
+        else:
+            df = read_table(path, sheet=args.sheet)
     except Exception as exc:  # noqa: BLE001 —— 读不了就直接说，别让 agent 猜
         print(f"读表失败：{exc}")
         return 2
@@ -198,19 +222,33 @@ def main() -> int:
     dup_rows = int(df.duplicated().sum())
 
     batch_cands = _batch_candidates(df)
+    batch_pick = next((c for c, _w in batch_cands if int(df[c].nunique()) <= 20), None)
 
     target = args.target
     tgt_info = None
     if target and target in df.columns:
         s = df[target]
         task_guess, why = _task_of(s)
+        if s.dtype.kind in "if":
+            if task_guess == "classification":
+                # 整数编码的类别标签：目标行也必须显示「分类」及取值计数，
+                # 不能一边说「连续→回归」一边把任务定为 classification。
+                classes = {}
+                for k, v in s.value_counts().items():
+                    key = str(int(k)) if float(k).is_integer() else str(k)
+                    classes[key] = int(v)
+            else:
+                classes = None
+        else:
+            classes = {str(k): int(v) for k, v in s.value_counts().items()}
         tgt_info = {
             "name": target, "task": task_guess, "why": why,
             "n_missing": int(s.isna().sum()),
             "min": None if s.dtype.kind not in "if" else float(s.min()),
             "max": None if s.dtype.kind not in "if" else float(s.max()),
             "mean": None if s.dtype.kind not in "if" else float(s.mean()),
-            "classes": None if s.dtype.kind in "if" else {str(k): int(v) for k, v in s.value_counts().items()},
+            "classes": classes,
+            "numeric_target": bool(s.dtype.kind in "if"),
         }
     elif target:
         print(f"目标列 {target!r} 不在表里。数值列：{num_cols[:15]}{'…' if len(num_cols) > 15 else ''}")
@@ -268,14 +306,22 @@ def main() -> int:
          else "无候选 → 只能批内验证，论文里不能声称跨批次外推")
     ts = [c for c, w in batch_cands if "单调递增" in w]
     if ts:
+        # 同一个数据里可能同时有逐行时间戳（date）和已经分好的粗粒度批次（batch/day）。
+        # 时间外推应该留出最粗的那个现成批次，而不是最后一个 10 分钟时间戳；
+        # 后者只留 1 行，既不是真正的外部验证，也会让生成的命令被空格拆坏。
+        ts = sorted(ts, key=lambda c: (int(df[c].nunique()), list(df.columns).index(c)))
         n_uniq = int(df[ts[0]].nunique())
         line("⚠ 时序", f"{ts[0]} 单调递增（{n_uniq} 个不同值）→ 按行随机分折会虚高，"
                        f"属 SKILL「不适用场景」")
+        last_ts = str(df[ts[0]].dropna().iloc[-1]) if df[ts[0]].notna().any() else ""
         print(f"   要时间外推：--set data.batch_col={ts[0]} --set split.strategy=holdout_batch"
-              f"（留末段；**不要** loo_batch，批次数={n_uniq}）")
+              f" --set split.holdout_batch={_quote_value(last_ts)}（留最后一个批次；**不要** loo_batch，"
+              f"批次数={n_uniq}；要多天末段请先构造粗粒度批次列如周/时段）")
     if tgt_info:
         if tgt_info["classes"]:
-            line("目标", f"{target} = {tgt_info['why']}；类别 {tgt_info['classes']}")
+            hint = "（数值编码类别；若本是有序连续量，改 --task regression）" \
+                if tgt_info.get("numeric_target") else ""
+            line("目标", f"{target} = {tgt_info['why']}；类别 {tgt_info['classes']}{hint}")
         else:
             line("目标", f"{target} 连续 {tgt_info['min']:.3g}–{tgt_info['max']:.3g}"
                  f"（均值 {tgt_info['mean']:.3g}，缺失 {tgt_info['n_missing']}）→ 回归")
@@ -290,8 +336,11 @@ def main() -> int:
         extras.append(f"缺失>50% 的列 {len(miss_heavy)}")
     if const_cols:
         extras.append(f"常数列 {len(const_cols)}")
-    if non_num:
-        extras.append(f"非数值列将被丢弃 {len(non_num)}")
+    # 只统计真正会被当作特征丢掉的非数值列：id/target/选中的批次列是角色列，不算「被丢弃」
+    role_cols = {c for c in (group_col, target, ts[0] if ts else None, batch_pick) if c}
+    dropped_non_num = [c for c in non_num if c not in role_cols]
+    if dropped_non_num:
+        extras.append(f"非数值特征列将被丢弃 {len(dropped_non_num)}（{dropped_non_num[:5]}）")
     line("质量", "；".join(extras) if extras else "未见明显问题（详细看 audit.md）")
 
     print("\n建议（需确认，不要照抄）")
@@ -326,13 +375,22 @@ def main() -> int:
                 sets.append(f"--set {key}=")
                 entries.append(f"#   {key}={val} 不在表头 → 已置空（{note}）" if note
                                else f"#   {key}={val} 不在表头 → 已置空")
-    batch_pick = next((c for c, _w in batch_cands if int(df[c].nunique()) <= 20), None)
-    if batch_pick:
+    ts_hold = None
+    if ts and df[ts[0]].notna().any():
+        ts_hold = (ts[0], str(df[ts[0]].dropna().iloc[-1]))
+    if ts_hold is not None:
+        ts_col, ts_last = ts_hold
+        sets.append(f"--set data.batch_col={ts_col}")
+        sets.append("--set split.strategy=holdout_batch")
+        sets.append(f"--set split.holdout_batch={_quote_value(ts_last)}")
+        entries.append(f"#   ⚠ 时序列 {ts_col} 单调递增 → 已改为 holdout_batch 留出最后一个批次 "
+                       f"[{ts_last}]；要多天末段请先构造粗粒度批次列（如周/时段）")
+    elif batch_pick:
         sets.append(f"--set data.batch_col={batch_pick}")
     elif p_data.get("batch_col") and str(p_data["batch_col"]) not in cols:
         sets.append("--set data.batch_col=")
         entries.append(f"#   data.batch_col={p_data['batch_col']} 不在表头 → 已置空")
-    if folds:
+    if folds and ts_hold is None:
         sets.append(f"--set split.outer.n_splits={folds}")
     block = " \\\n    ".join(["python scripts/run_pipeline.py",
                              f"--config assets/config/{preset}.json",

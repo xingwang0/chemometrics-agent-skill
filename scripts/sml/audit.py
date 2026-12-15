@@ -113,8 +113,19 @@ def _feature_issues(ds: Dataset) -> pd.DataFrame:
 
 
 def _collinearity(ds: Dataset) -> dict[str, Any]:
-    """用奇异值分解估条件数与有效秩；成对共线在特征数可控时才逐对算。"""
-    X = np.asarray(ds.X, dtype=np.float64)
+    """用奇异值分解估条件数与有效秩；成对共线在特征数可控时才逐对算。
+
+    含缺失时先按列中位数填补再算：否则 SVD 遇 NaN 抛 LinAlgError 被吞掉，
+    cond/effective_rank 变成 None，渲染层还会误报成「常数特征过多」。
+    """
+    X = np.array(ds.X, dtype=np.float64, copy=True)
+    if X.size and not np.isfinite(X).all():
+        for j in range(X.shape[1]):
+            col = X[:, j]
+            bad = ~np.isfinite(col)
+            if bad.any():
+                good = col[~bad]
+                col[bad] = float(np.median(good)) if good.size else 0.0
     X = X - X.mean(axis=0, keepdims=True)
     scale = X.std(axis=0, ddof=1)
     scale[scale == 0] = 1.0
@@ -421,15 +432,53 @@ _TIME_NAME = re.compile(
     r"(?i)(?:^|[_\s])(date|datetime|timestamp|time|ts|day|week|month|year|period)(?:$|[_\s])"
     r"|日期|时间|年月|年份|月份|时刻"
 )
+_DATE_LIKE = re.compile(r"\d{4}[-/]\d{1,2}([-/]\d{1,2})?|\d{1,2}:\d{2}")
+# 像素矩阵：列名 0..P-1 的整数网格，值是非负小整数，P 是完全平方数（8×8、28×28…）
+_IMAGE_SIDE_CANDIDATES = {4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 28}
+
+
+def _parse_datetime_series(s: pd.Series) -> pd.Series | None:
+    """只解析真正的日期/时间序列：datetime dtype，或含日期形态的文本列。
+
+    数值列（例如年份码 70–82、整数时间索引）一律不猜——``pd.to_datetime(70)``
+    会把整数当纳秒时间戳解析成 1970-01-01，进而把「按年份排序的普通表格」
+    误判成时序并写进论文局限。日期文本要求含 YYYY-MM-DD / HH:MM 这类形态，
+    避免把 "70"、"P001" 之类普通编码当成日期。
+    """
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return s.dropna()
+    if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+        return None
+    sample = s.dropna().astype(str).head(200)
+    if len(sample) < 30:
+        return None
+    head_text = " ".join(sample.head(50).tolist())
+    if not _DATE_LIKE.search(head_text):
+        return None
+    try:
+        probe = pd.to_datetime(sample, errors="coerce")
+    except (ValueError, TypeError):
+        return None
+    if probe.notna().mean() < 0.95:
+        return None
+    body = s.dropna().astype(str)
+    if len(body) > 200_000:          # 超大表只看前 20 万行，够判单调性
+        body = body.iloc[:200_000]
+    try:
+        dt = pd.to_datetime(body, errors="coerce").dropna()
+    except (ValueError, TypeError):
+        return None
+    return dt if len(dt) >= 30 else None
 
 
 def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
                         target_name: str | None = None) -> list[Finding]:
-    """越界任务的两个启发式：疑似时序、疑似多标签。
+    """越界任务的三个启发式：疑似时序、疑似多标签、疑似图像像素展平。
 
-    技能只做「宽表 + 数值特征 + 回归/分类」。这两类输入能照样跑完、出齐全的图和报告，
+    技能只做「宽表 + 数值特征 + 回归/分类」。这几类输入能照样跑完、出齐全的图和报告，
     但结论是错的：时序按行随机划分会跨时间泄漏（实测 R² 虚高 0.14），多标签的其余标签列
-    会被当成特征（实测 AUC 虚高 0.06–0.07）。不点名的话，用户看不出任何异常。
+    会被当成特征（实测 AUC 虚高 0.06–0.07），像素被当「波段」则没有任何空间语义。
+    不点名的话，用户看不出任何异常。
 
     单独成函数是为了能在 selfcheck 里用构造数据直接测，不必起 Dataset。
     """
@@ -453,23 +502,11 @@ def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
         if pd.api.types.is_datetime64_any_dtype(s):
             dt = s.dropna()
         else:
-            # 只对「名字像时间」或 object 列做试探；先用 200 行探路，能解析再全量解析，
-            # 避免把每个文本列都塞进日期解析器（也避免拿 400 行样本去报跨度）。
+            # 只对「名字像时间」或 object 列做试探；数值列不猜日期（见 _parse_datetime_series）。
             if not (_TIME_NAME.search(str(col)) or s.dtype == object):
                 continue
-            sample = s.dropna().head(200)
-            if len(sample) < 30:
-                continue
-            try:
-                pd.to_datetime(sample, errors="raise")
-            except (ValueError, TypeError):
-                continue
-            body = s.dropna()
-            if len(body) > 200_000:          # 超大表只看前 20 万行，够判单调性
-                body = body.iloc[:200_000]
-            try:
-                dt = pd.to_datetime(body, errors="coerce").dropna()
-            except (ValueError, TypeError):
+            dt = _parse_datetime_series(s)
+            if dt is None:
                 continue
         if len(dt) < 30:
             continue
@@ -487,13 +524,9 @@ def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
             if batch_col == hit_col or _TIME_NAME.search(batch_col):
                 batch_is_time = True
             elif batch_col in df.columns:
-                bs = df[batch_col].dropna()
-                if len(bs) >= 30:
-                    try:
-                        pd.to_datetime(bs.head(200), errors="raise")
-                        batch_is_time = True
-                    except (ValueError, TypeError):
-                        batch_is_time = False
+                bs = df[batch_col]
+                batch_is_time = (pd.api.types.is_datetime64_any_dtype(bs)
+                                 or _parse_datetime_series(bs) is not None)
         if batch_is_time:
             out.append(Finding(
                 "info", f"时间轴 `{hit_col}` 已按时间外推评估", key="time_axis",
@@ -503,7 +536,7 @@ def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
         else:
             out.append(Finding(
                 "warn", f"疑似时间序列：列 `{hit_col}` 单调递增", key="time_axis",
-                detail=(f"该列是一条件单调递增的时间轴（{span}，{len(hit_dt)} 个时点）。"
+                detail=(f"该列是一条件单调递增的时间轴（{span}，{hit_dt.nunique()} 个时点）。"
                         f"当前划分策略是 `{strategy or '未指定'}`，"
                         f"若按行随机分折，相邻时点会被分到训练/测试两侧——"
                         f"模型等于在背答案，OOF 指标会系统性虚高（同类数据实测 R² 虚高约 0.14）。"),
@@ -553,6 +586,40 @@ def detect_scope_issues(df: pd.DataFrame | None, cfg: dict,
                             "论文里不能声称做了「多标签学习」。"
                             "若这些 0/1 列其实是哑变量，可忽略本提示。"),
                 ))
+
+    # ---------- 3) 疑似图像/像素矩阵 ----------
+    feat_num = [c for c in num.columns if c not in roles and c != target_name]
+    if len(feat_num) >= 16:
+        names_int: list[int] = []
+        ok_names = True
+        for c in feat_num:
+            try:
+                fv = float(str(c).strip())
+            except ValueError:
+                ok_names = False
+                break
+            if not (np.isfinite(fv) and fv.is_integer() and fv >= 0):
+                ok_names = False
+                break
+            names_int.append(int(fv))
+        if ok_names:
+            side = int(round(np.sqrt(len(feat_num))))
+            if (sorted(names_int) == list(range(len(feat_num)))
+                    and side * side == len(feat_num) and side in _IMAGE_SIDE_CANDIDATES):
+                vals = num[feat_num].to_numpy(dtype=float)
+                if (np.isfinite(vals).all() and vals.min() >= 0 and vals.max() <= 255
+                        and np.allclose(vals, np.rint(vals))):
+                    out.append(Finding(
+                        "warn",
+                        f"疑似图像/像素矩阵被当作表格特征：{len(feat_num)} 列 = {side}×{side} 像素展平",
+                        key="image_pixels",
+                        detail=(f"特征列名是连续的 0..{len(feat_num) - 1}，取值均为 0–255 的非负整数，"
+                                f"且列数 {len(feat_num)} = {side}×{side}。这更像把图像像素展平成了"
+                                f"「波段」：本技能没有卷积、空间邻接或感受野，置换重要性/系数稳定性"
+                                f"会把每个像素当独立变量，图上的「波段贡献」不可解释为光谱波段或空间区域。"),
+                        action=("若确为图像/像素数据：请改用图像模型（CNN/ViT）；本技能产出的重要性、"
+                                "适用域与「波段」结论不可引用。若只是恰好如此编码的表格特征，可忽略本提示。"),
+                    ))
     return out
 
 
@@ -915,7 +982,13 @@ def render_audit_markdown(rep: AuditReport) -> str:
     lines.append(f"- 有效秩（数值秩）：{s.get('effective_rank')} / {s['n_features']}")
     mar = s.get("max_abs_pairwise_r")
     if mar is None:
-        lines.append("- 最大成对 |r|：无法计算（常数特征过多）")
+        if int(s.get("n_features") or 0) < 2 or int(s.get("n_rows") or 0) < 3:
+            why = "样本或特征不足"
+        elif int(s.get("n_constant_features") or 0) >= int(s.get("n_features") or 0) - 1:
+            why = "常数特征过多"
+        else:
+            why = "数值计算失败，检查特征是否含非有限值"
+        lines.append(f"- 最大成对 |r|：无法计算（{why}）")
     else:
         suffix = "（抽样估计）" if s.get("collinear_sampled") else ""
         lines.append(f"- 最大成对 |r|：{float(mar):.4f}{suffix}")

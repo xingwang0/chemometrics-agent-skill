@@ -2,7 +2,7 @@
 name: research-ml-modeling
 description: "Reviewer-grade ML modelling for NIR/FTIR/Raman/XRD/XPS/UV-Vis spectra and tabular regression or classification: grouped and nested cross-validation, repeated CV, Y-randomization permutation tests, applicability domain (Hotelling T2, Q residuals, kNN distance, Williams leverage), RPD/RPIQ/VIP, PLS/PCR baselines, cluster bootstrap confidence intervals, publication-quality figures, Methods draft, reviewer rebuttal checklist. Use when the user asks for chemometrics or NIR/FTIR/Raman/XRD modelling, a PLS or PCR calibration, an applicability domain or Williams plot, a permutation test, RPD/VIP, or is answering reviewers about data leakage, overfitting, repeated measurements or batch effects. 科研级机器学习预测建模：近红外 NIR、红外 FTIR、拉曼 Raman、XRD、XPS、UV-Vis 光谱建模，配方/工艺参数等表格数据的回归与分类，论文 Methods 撰写，审稿质疑回应，RPD / VIP / 适用域 / 置换检验 / 分组交叉验证 / 数据泄漏。"
 description_en: "Reviewer-grade machine-learning predictive modelling for materials, chemistry and spectroscopy (NIR, FTIR, Raman, XRD, XPS, UV-Vis) and general tabular regression/classification. Provides grouped and nested cross-validation, repeated CV, Y-randomization permutation tests, applicability domain (Hotelling T2, Q residuals, kNN distance, Williams leverage), calibration, cluster-bootstrap confidence intervals, multiple-comparison correction, publication-quality figures, a draft Methods paragraph and a reviewer-response checklist."
-version: "1.2.13"
+version: "1.2.14"
 license: "Apache-2.0"
 license_url: "https://www.apache.org/licenses/LICENSE-2.0"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -57,7 +57,7 @@ Python 3.14.7 + sklearn 1.9.1 + xgboost/lightgbm/catboost + shap + matplotlib。
 | **多标签**（一行多个标签） | 只支持二元相关法。**其余标签列会留在特征矩阵里**，实测把 AUC 抬高 0.06–0.07 | 用 `data.exclude_from_features` 排除其余标签列；不能声称做了"多标签学习" |
 | **生存分析 / 计数 / 有序多分类** | 目标被当普通回归或分类，删失、偏移量、类别顺序都没建模 | 换专门的模型族 |
 
-审计的 `scope` 组会点名「疑似时间序列」「疑似多标签」；看到就别往下走，先改数据组织方式。
+审计的 `scope` 组会点名「疑似时间序列」「疑似多标签」「疑似图像/像素矩阵」；看到就别往下走，先改数据组织方式。
 
 ## 拿到数据先问 5 个问题
 
@@ -120,12 +120,12 @@ $PY "$ROOT/scripts/run_pipeline.py" --config ... --set split.repeats=10 --set pe
 
 | 阶段 | 做什么 | 产物 | Gate（不满足就别往下走） |
 |---|---|---|---|
-| `audit` | 数据审计 | `audit/audit.md` | 有 `critical`（目标泄漏/ID 当特征）必须先修 |
+| `audit` | 数据审计 | `audit/audit.md` | 有 `critical`（目标泄漏/ID 当特征）必须先修；默认在 audit 后以 `E-GATE-001` 拦截，不进入 cv（确认接受风险才加 `--allow-critical`，critical 仍写入报告顶部与 brief 门禁） |
 | `cv` | 嵌套分组重复 CV | `cv/oof_predictions.csv`（唯一真源） | 失败折 > 20% 要查原因；整模型全失败会在报告顶部告警并从表中剔除 |
 | `interp` | 波段重要性/VIP/系数稳定性 | `interp/*.csv` | — |
 | `perm` | Y-randomization | `perm/permutation.json` | p ≥ 0.05 必须写"不能排除拟合噪声" |
 | `ad` | 适用域 + 有效性验证 | `ad/ad_scores.csv`、`ad/ad_eval.json` | `ad_effective=false` 时禁止宣称可外推 |
-| `report` | 图/表/报告/Methods | `report/report.md`、`figures/F1..F9` | 数字必须能回溯到 OOF |
+| `report` | 图/表/报告/Methods | `report/report.md`、`figures/F1..F9`（F2 仅回归、F9 仅分类；无原生概率接口的模型胜出时 F5 省略并在报告说明） | 数字必须能回溯到 OOF |
 
 单跑某个阶段：`--run-dir <已有 run 目录>`（此时不需要 `--config`）。
 
@@ -205,8 +205,8 @@ runs/<id>/
 ├── interp/                importance.csv · vip.csv · coef_stability.csv
 ├── perm/permutation.json  ad/ad_eval.json · ad/ad_model.joblib
 ├── model/                 final_model.joblib · model_card.json（全量重训，供新样品预测）
-├── figures/F1..F9         png(300dpi) + pdf(矢量) + figure_qc.json
-├── tables/T1..T7          csv + tables.xlsx
+├── figures/F1..F9         png(300dpi) + pdf(矢量) + figure_qc.json（F2 仅回归、F9 仅分类）
+├── tables/                T*.csv（回归 10 张：T1,T1b,T2~T6c；分类 12 张，另有 T7,T7b,T8）+ tables.xlsx
 └── report/                report.html（给人看）· report.md · methods_zh.md · methods_en.md
                            reviewer_checklist.md · compliance.json · report_index.json
 ```
@@ -215,7 +215,7 @@ runs/<id>/
 
 ## 多目标与聚合口径
 
-多目标（`task.target` 给多列）时**按目标拆成独立子 run**（`targets/01_<目标A>/` …），每个子目录是一套完整产物，**兄弟目标列自动从特征里剔除**（否则会用「蛋白」预测「水分」）。根目录另有 `targets_index.json` / `targets_summary.md`（各目标最优并列，不做跨目标排序）。
+多目标（`task.target` 给多列）时**按目标拆成独立子 run**（`targets/01_<目标A>/` …），每个子目录是一套完整产物，**兄弟目标列自动从特征里剔除**（否则会用「蛋白」预测「水分」）。回归与分类都走同一 fan-out：分类多列时每个目标各建一个独立分类模型（逐标签独立，binary relevance），**不是多标签联合学习**，不输出 Hamming loss / subset accuracy / mAP；真正的多标签任务需先改标签或换工具。根目录另有 `targets_index.json` / `targets_summary.md`（各目标最优并列，不做跨目标排序）。`--no-fanout` 单目录模式下分类只允许 1 个目标列（`E-IO-022`）。
 
 - `metrics_summary.csv` 按 **(target, model)** 聚合，`rank` 与 `gap_to_best` 都在**目标内**计算，且用**与选模相同的主指标**（回归 R²、分类 AUC，列名 `r2_gap_to_best`）。
 - **不要**按"模型×预处理"拆开排名——预处理是逐折内选出的超参，拆开排名等于在几十个组合里挑最优（winner's curse）。细分结果另存 `metrics_by_prep.csv`。

@@ -465,7 +465,7 @@ def _smoke_pipeline() -> tuple[bool, str]:
 
     cfg = resolve_config(ASSETS / "config" / "smoke.json",
                          overrides=["split.repeats=1", "split.outer.n_splits=2",
-                                    "split.inner.n_splits=2", "preprocess.candidates[0].name=raw"],
+                                    "split.inner.n_splits=2", "preprocess.candidates.0.name=raw"],
                          budget="fast")
     ds, _ = load_dataset(cfg)
     specs = resolve_models(cfg, ds.task)[:1]
@@ -891,8 +891,23 @@ def _multiclass_end_to_end() -> tuple[bool, str]:
         return _fail("3 类下 F1（ROC）没有产出文件")
     if not fig_calibration(oof, str(proba_model), "classification", fig_dir, cfg, ds.label_map):
         return _fail("3 类下 F5（可靠性曲线）没有产出文件")
+    # label_order 给了 3 类、数据里却只剩 1 类时必须报 E-IO-010，不能等 CV 里
+    # roc_auc/log_loss 抛 "only one label" 的 traceback。
+    from sml.config import ConfigError
+
+    one_csv = td / "one_class.csv"
+    df[df["label"] == "合格"].to_csv(one_csv, index=False, encoding="utf-8")
+    cfg_one = resolve_config(cfg_p, overrides=[f"data.path={one_csv}"])
+    try:
+        load_dataset(cfg_one)
+    except ConfigError as exc:
+        if not str(exc).startswith("[E-IO-010]"):
+            return _fail(f"单类数据应报 E-IO-010，实际：{exc}")
+    else:
+        return _fail("数据只剩 1 个类别时 load_dataset 未报 E-IO-010")
     return _ok(f"OOF {len(oof)} 行，p0..p2 齐全，AUROC={m['auc']:.3f}、"
-               f"Brier={m['brier']:.3f}、LogLoss={m['log_loss']:.3f}；F1/F5 已产出")
+               f"Brier={m['brier']:.3f}、LogLoss={m['log_loss']:.3f}；F1/F5 已产出；"
+               f"单类数据被 E-IO-010 拦截")
 
 
 # --------------------------------------------------------------------------- #
@@ -1415,6 +1430,21 @@ def _ad_summary_consistency() -> tuple[bool, str]:
     if ad_verdict_summary(untested)["state"] != "untested":
         return _fail("全部未检验应判 untested，不能混进 none_effective")
 
+    # 0 个模型有效，但包含「方向相反」时仍应判 none_effective；旧逻辑把它归 mixed，
+    # 摘要会写成「部分模型上适用域能区分出更差的预测」——与 0 个有效相反。
+    no_eff = {"per_model": {"pls": {"ad_verdict": "reversed"},
+                            "ridge": {"ad_verdict": "reversed"},
+                            "gbr": {"ad_verdict": "no_difference"}}}
+    sm3 = ad_verdict_summary(no_eff)
+    if sm3["state"] != "none_effective":
+        return _fail(f"0 个 effective（含 reversed）应判 none_effective，得到 {sm3['state']}")
+    zh3 = ad_conclusion_summary_zh(sm3, "regression")
+    if "部分模型" in zh3 or "0 个（" in zh3 or "方向相反" not in zh3:
+        return _fail(f"0 个 effective 的汇总结论写错：{zh3}")
+    en3 = ad_conclusion_summary_en(sm3, "regression")
+    if "None of the models" not in en3 or "opposite direction" not in en3:
+        return _fail(f"英文 none_effective 结论未点名 reversed：{en3}")
+
     # author_note 必须与 conclusion 同口径：mixed 时若仍沿用首个模型的「AD 有效」，
     # report 的「写作提示」会与「不一致」结论并排出现，作者照抄就自相矛盾。
     from sml.ad import mixed_author_note
@@ -1676,7 +1706,31 @@ def _metric_typo_guard() -> tuple[bool, str]:
     cfg = copy.deepcopy(base)
     cfg["evaluation"]["metrics"] = ["r2", "rmse", "rpd"]
     validate_config(cfg)  # 合法名不得被误拒
-    return _ok("'R2'/'RMSE' 均报 E-CFG-047 并给出候选名；回归任务里写分类指标 auc 也被拦；合法名不误拒")
+
+    # --set 拼错键名曾经静默生成死键：不生效、也不报错，数字照常产出。
+    for label, mutate in (
+        ("顶级键", lambda c: c.__setitem__("no_such_section", {"x": 1})),
+        ("二级键", lambda c: c["split"].__setitem__("holdout", "B1")),
+        ("模型键", lambda c: c["models"][0].__setitem__("n_iters", 10)),
+    ):
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        try:
+            validate_config(bad)
+        except ConfigError as exc:
+            if "E-CFG-048" not in str(exc):
+                return _fail(f"{label}未知键应报 E-CFG-048，实际：{exc}")
+        else:
+            return _fail(f"{label}未知键未被拦截（--set 拼错会静默失效）")
+    ok_cfg = copy.deepcopy(base)
+    ok_cfg["data"]["exclude_from_features"] = ["x"]
+    ok_cfg["runtime"]["seed_scheme"] = "per_model"
+    ok_cfg["preprocess"]["stratify_sampling"] = True
+    ok_cfg["models"][0]["required"] = True
+    ok_cfg["_comment"] = "allowed"
+    validate_config(ok_cfg)  # DEFAULTS 之外的合法可选键与下划线注释不得误拒
+    return _ok("'R2'/'RMSE' 均报 E-CFG-047 并给出候选名；回归任务里写分类指标 auc 也被拦；"
+               "合法名与 optional 键不误拒；未知顶级/二级/模型键报 E-CFG-048")
 
 
 # --------------------------------------------------------------------------- #

@@ -29,7 +29,8 @@ python tools/_selftest.py --data <真实数据表> --run-dir <跑完的 run>
 ```
 
 17 项断言：工具与报告同源、错误码能定位到抛错行、brief ≤60 行、数值与
-`metrics_summary.csv` 经 `present.fmt` 后一致。
+`metrics_summary.csv` 经 `present.fmt` 后一致；另含 `predict_frame` 的缺失值回填回归
+（pandas 3 只读数组会在这里崩）。
 
 ## 边界
 

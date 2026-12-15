@@ -397,6 +397,8 @@ def _run_multi_target(args, targets: list[str], excludes: list[str] | None = Non
             argv += ["--quiet"]
         if getattr(args, "fail_fast", False):
             argv += ["--fail-fast"]
+        if getattr(args, "allow_critical", False):
+            argv += ["--allow-critical"]
         for ov in (getattr(args, "overrides", None) or []):
             argv += ["--set", ov]
         for rm in (getattr(args, "removals", None) or []):
@@ -427,7 +429,12 @@ def _run_multi_target(args, targets: list[str], excludes: list[str] | None = Non
         status = "ok" if r.get("exit") == 0 else f"失败(exit={r.get('exit')})"
         info(f"  ├ {r['target']}: {r.get('best_model', '—')} / "
              f"{r.get('metric', '—')}={r.get('value', float('nan')):.4f} [{status}]")
-    return 0 if all_ok else 1
+    if all_ok:
+        return 0
+    # 子 run 的审计门禁约定退出码 2；父进程不要把它压成 1，否则脚本无法区分
+    # 「门禁拦截」与一般失败。只要所有失败都是门禁，保留 2。
+    fails = {r.get("exit") for r in records if r.get("exit") != 0}
+    return 2 if fails == {2} else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -437,6 +444,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-fanout", action="store_true",
                         help="不按目标拆子目录（单目标直接写在 run 根目录；多目标仅允许 audit,cv）")
+    parser.add_argument("--allow-critical", action="store_true",
+                        help="审计有 critical（目标泄漏/ID 当特征）时仍继续跑后续 stage；"
+                             "默认在 audit 后拦截并退出（E-GATE-001）")
     args = parser.parse_args(argv)
 
     # dry-run 不该在用户当前目录留下东西。旧实现在没给 --out 时按 runs/<时间戳>_<数据名>
@@ -507,6 +517,26 @@ def main(argv: list[str] | None = None) -> int:
                 info(f"[{stage}] 三哈希一致且产物完整，跳过")
                 skipped.append(stage)
                 continue
+            # 审计门禁：有 critical（目标泄漏 / ID 当特征）时，SKILL 要求「先修再往下走」。
+            # 旧实现只在日志打一句 warn 就照跑，泄漏数据会产出 R²=1.000 的完整报告。
+            # 现在在进入 audit 之后的任何 stage 前拦截；确认接受风险可加 --allow-critical。
+            if stage != "audit" and not getattr(args, "allow_critical", False):
+                try:
+                    audit_now = read_json(run_dir / "audit" / "audit.json")
+                except Exception:  # noqa: BLE001
+                    audit_now = {}
+                crits = [f for f in (audit_now.get("findings") or [])
+                         if isinstance(f, dict) and f.get("level") == "critical"]
+                if crits:
+                    print()
+                    print(f"[审计门禁拦截] [E-GATE-001] 审计发现 {len(crits)} 项 critical，"
+                          f"已停止后续 stage（准备执行 {stage}）：")
+                    for f in crits[:5]:
+                        print(f"  · {f.get('title')}")
+                    print("  先按 audit/audit.md 修复数据（删 ID 列/泄漏列）后重跑；"
+                          "若确认接受风险要强行建模，请加 --allow-critical"
+                          "（critical 仍会写入报告顶部与 brief 门禁）。")
+                    return 2
             t0 = time.perf_counter()
             if stage == "audit":
                 from stage_audit import run_audit

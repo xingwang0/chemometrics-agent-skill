@@ -141,22 +141,29 @@ def run_ad(ctx) -> dict:
                  "reversed": "方向与预期相反", "conflict": "口径冲突（秩与均值方向相反）"}
         n_eff = sum(v == "effective" for v in verdicts)
         if verdicts and len(set(verdicts)) > 1:
+            from sml.report import ad_conclusion_summary_zh, ad_verdict_summary
+
+            sm = ad_verdict_summary(result)
             by: dict[str, list[str]] = {}
             for m, ev in per_model.items():
                 by.setdefault(str(ev.get("ad_verdict")), []).append(str(m))
-            dist = "；".join(f"{_VLAB.get(k, k)} {len(v)} 个（{'、'.join(v)}）"
-                            for k, v in sorted(by.items(), key=lambda kv: -len(kv[1])))
             result["verdict_mix"] = {k: len(v) for k, v in by.items()}
-            result["conclusion"] = (
-                f"**AD 有效性在各模型间不一致**：{len(verdicts)} 个模型中 {n_eff} 个判定「域外误差"
-                f"显著更高」。逐模型判定：{dist}。因此只能写「部分模型上适用域能区分出更差的预测，"
-                f"但不足以作为统一的域外筛选依据」，不能概称「AD 有效」；"
-                f"逐模型 p 值与域内外误差见 T5 表。")
-            # 1.2.8：author_note 必须与 conclusion 同口径。旧实现只覆写了 conclusion，
-            # author_note 仍是首个模型的「AD 有效」，report 的「写作提示」会把这句话原样
-            # 印出来，与同节的「不一致」结论自相矛盾（1.2.5 的同一处漏改的另一半）。
-            result["author_note"] = mixed_author_note(by.get("effective", []), len(per_model))
-            info(f"AD 有效性（混合）：{result['conclusion']}")
+            # 与 report/Methods/limitations 共用同一把尺子：0 个有效（哪怕混合了
+            # reversed 与 no_difference）必须写成「所有模型均未显示域外误差更高」，
+            # 不能沿用「部分模型能区分」的 mixed 文案。
+            result["conclusion"] = (ad_conclusion_summary_zh(sm, ds.task)
+                                    + " 逐模型 p 值与域内外误差见 T5 表。")
+            if sm["state"] == "mixed":
+                result["author_note"] = mixed_author_note(sm["effective"], sm["n"])
+                info(f"AD 有效性（混合）：{result['conclusion']}")
+            elif sm["state"] == "none_effective":
+                result["author_note"] = (
+                    "所有模型均未显示域外误差显著更高：不得宣称适用域有效或可安全外推；"
+                    "逐模型 p 值与域内外误差见 T5，limitations 必须按汇总句写。")
+                info(f"AD 有效性（均未有效）：{result['conclusion']}")
+            else:
+                result["author_note"] = mixed_author_note(sm.get("effective", []), sm["n"])
+                info(f"AD 有效性：{result['conclusion']}")
         else:
             info(f"AD 有效性：{conclusion}")
         if "conflict" in set(verdicts):

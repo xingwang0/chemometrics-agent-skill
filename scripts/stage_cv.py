@@ -191,9 +191,8 @@ def run_cv(ctx) -> dict:
     write_json(out_dir / "models.json", model_summary(specs))
 
     total_rounds = effective_repeats(cfg)
-    # holdout_random 只有 1 个外层折；直接打印 outer.n_splits 会让人以为跑了 5 折
-    n_outer_eff = (1 if cfg["split"]["strategy"] == "holdout_random"
-                   else int(cfg["split"]["outer"]["n_splits"]))
+    # 实际会跑几个外层折与 dry-run 用同一把尺子：holdout_* 为 1，loo_batch 为批次数。
+    n_outer_eff = _outer_fold_count(ds, cfg)
     info(f"开始嵌套 CV：{len(specs)} 个模型 × {total_rounds} 次重复 × 外层 "
          f"{n_outer_eff} 折 × 内层 {cfg['split']['inner']['n_splits']} 折")
 

@@ -11,6 +11,8 @@
 3. intake.py 在真实数据上给出与手工核对一致的规模、光谱列数、有无重复测量。
 4. brief.py 的每条「结论」都能在 report.md 里逐字找到（同源，不是重写）；
    模型表的 R²/AUC 与 metrics_summary.csv 经 present.fmt 格式化后一致。
+5. predict_frame 在新样品含缺失/非数值特征时按训练中位数回填，不崩
+   （pandas 3 的只读数组回归）。
 
 任何一个断言失败就返回 1——工具只有在「不会自己编数」时才值得信。
 """
@@ -22,8 +24,10 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 TOOLS = Path(__file__).resolve().parent
@@ -107,6 +111,32 @@ def t_intake(data: Path) -> None:
         ok(False, "intake --json 可解析", js[:200])
 
 
+def t_predict_impute() -> None:
+    """New-sample tables with missing/non-numeric features must be median-imputed, not crash."""
+    import joblib
+    from sklearn.linear_model import LinearRegression
+
+    from sml.final_model import predict_frame
+
+    tmp = Path(tempfile.mkdtemp(prefix="toolpred_")) / "run"
+    (tmp / "model").mkdir(parents=True)
+    X = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+    pipe = LinearRegression().fit(X, np.array([0.0, 1.0, 2.0, 3.0]))
+    joblib.dump({"feature_names": ["a", "b"], "impute_median": [1.5, 2.0],
+                 "pipeline": pipe, "task": "regression"}, tmp / "model" / "final_model.joblib")
+    df = pd.DataFrame({"a": [np.nan, "not-a-number", 2.0], "b": [2.0, 2.0, 3.0]})
+    try:
+        out = predict_frame(tmp, df, use_ad=False)
+    except Exception as exc:  # noqa: BLE001
+        ok(False, "predict_frame 缺失/非数值回填中位数", f"{type(exc).__name__}: {exc}")
+        return
+    pred = out["prediction"].to_numpy(dtype=float)
+    good = (len(out) == 3 and np.isfinite(pred).all()
+            and abs(float(pred[0]) - float(pred[1])) <= 1e-9)
+    ok(good, "predict_frame 缺失/非数值回填中位数（pandas 3 只读数组回归）",
+       f"pred={pred.tolist()}")
+
+
 def t_brief(run_dir: Path) -> None:
     subs = sorted((run_dir / "targets").glob("*")) if (run_dir / "targets").is_dir() else []
     sub = next((p for p in subs if (p / "report" / "report.md").exists()), None)
@@ -144,6 +174,7 @@ def main() -> int:
 
     t_check()
     t_docq()
+    t_predict_impute()
     if args.data:
         t_intake(Path(args.data))
     else:

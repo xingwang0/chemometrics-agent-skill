@@ -1,7 +1,7 @@
 {
   "name": "dsh-research-ml-modeling",
-  "version": "1.2.13",
-  "description": "科研级机器学习预测建模流程（NIR/FTIR/Raman/XRD 光谱与表格回归分类）：分组嵌套交叉验证、置换检验、适用域四法、论文级图表与 Methods 草稿",
+  "version": "1.2.14",
+  "description": "化学计量学 Agent Skill（光谱与表格数据的审稿级回归/分类）：按样品分组嵌套 CV 防重复测量泄漏、Y 随机化置换检验、四法适用域、强制 PLS 基线 + RPD/RPIQ，产出论文级图表与 Methods 草稿；会拦结论，不只给建议。",
   "type": "module",
   "main": "index.js",
   "files": [

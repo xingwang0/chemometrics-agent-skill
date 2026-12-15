@@ -108,10 +108,18 @@ def _model_table(summary: pd.DataFrame, ci: pd.DataFrame, task: str, k: int) -> 
     rows = []
     for _, r in df.head(k).iterrows():
         name = str(r["model"])
-        mean = r.get(f"{main}_mean")
-        s = r.get(f"{main}_sd")
+        pooled = str(r.get("metric_basis", "fold")) == "pooled"
+        # pooled 行的 *_mean 是「只来自极少数折」的折均值，报告已明令不可引用；
+        # 此时点估计/RMSE/RPD 必须取同行的池化列（r2/rmse/rpd 或 auc/balanced_accuracy），
+        # 才能与下面同样来自池化 OOF 的 bootstrap CI 配对。
+        if pooled:
+            mean = r.get(main)
+            s = None
+        else:
+            mean = r.get(f"{main}_mean")
+            s = r.get(f"{main}_sd")
         flag = ""
-        if str(r.get("metric_basis", "fold")) == "pooled":
+        if pooled:
             flag += " †"
         if int(r.get("n_folds_ok", 99) or 0) < 3:
             flag += " ‡"
@@ -120,11 +128,23 @@ def _model_table(summary: pd.DataFrame, ci: pd.DataFrame, task: str, k: int) -> 
             txt += f" ± {fmt(main, s)}"
         if name in ci_map:
             lo, hi = ci_map[name]
-            txt += f"（95%CI {fmt(main, lo)}–{fmt(main, hi)}）"
+            # metrics_ci.csv 永远是「池化 OOF」的组 bootstrap 区间；非池化行若折均值
+            # 落在区间外（退化折/折间差异大时会发生），把折均值硬配上这个 CI 会让人
+            # 以为区间不包含点估计。此时同时给出池化点估计，二者才是同一口径。
+            point_pool = r.get(main)
+            if (not pooled and pd.notna(point_pool)
+                    and not (float(lo) <= float(mean) <= float(hi))):
+                txt += (f"（池化 {fmt(main, point_pool)}，95%CI "
+                        f"{fmt(main, lo)}–{fmt(main, hi)}）")
+            else:
+                txt += f"（95%CI {fmt(main, lo)}–{fmt(main, hi)}）"
         if task == "regression":
-            txt += f" · RMSE={fmt('rmse', r.get('rmse_mean'))} · RPD={fmt('rpd', r.get('rpd_mean'))}"
+            rmse_v = r.get("rmse") if pooled else r.get("rmse_mean")
+            rpd_v = r.get("rpd") if pooled else r.get("rpd_mean")
+            txt += f" · RMSE={fmt('rmse', rmse_v)} · RPD={fmt('rpd', rpd_v)}"
         else:
-            txt += f" · bACC={fmt('balanced_accuracy', r.get('balanced_accuracy_mean'))}"
+            bacc_v = r.get("balanced_accuracy") if pooled else r.get("balanced_accuracy_mean")
+            txt += f" · bACC={fmt('balanced_accuracy', bacc_v)}"
         if has_target:
             txt = f"[{r['target']}] " + txt
         rows.append(f"  {txt}{flag}")

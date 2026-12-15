@@ -253,9 +253,21 @@ def estimate_fit_calls(ds, cfg: dict, specs: list[ModelSpec]) -> dict[str, Any]:
 
 def describe_split_plan(ds, cfg: dict) -> dict[str, Any]:
     strategy = cfg["split"]["strategy"]
-    # holdout_random 只产 1 个外层折（GroupShuffleSplit n_splits=1）。旧实现直接把
-    # cfg.split.outer.n_splits 填进这里，dry-run 会打印"外层 5 折"，实际只跑 1 折。
-    outer_n_splits = 1 if strategy == "holdout_random" else int(cfg["split"]["outer"]["n_splits"])
+    # 外层折数必须是实际会跑的折数：holdout_random / holdout_batch 都只有 1 个外层折，
+    # loo_batch 等于批次数。旧实现只处理了 holdout_random，dry-run 会把 holdout_batch
+    # 的 1 折和 loo_batch 的 2 折都打印成 cfg 里的 outer.n_splits（通常 5），
+    # 而同一张 dry-run 表的拟合次数却按实际折数算，自相矛盾。
+    if strategy in ("holdout_random", "holdout_batch"):
+        outer_n_splits = 1
+    elif strategy == "loo_batch":
+        try:
+            outer_n_splits = (int(len(pd.unique(np.asarray(ds.batch, dtype=object))))
+                              if ds.batch is not None else 1)
+        except Exception:  # noqa: BLE001
+            outer_n_splits = 1
+        outer_n_splits = max(1, outer_n_splits)
+    else:
+        outer_n_splits = int(cfg["split"]["outer"]["n_splits"])
     plan = {
         "strategy": strategy,
         "n_rows": ds.n_samples,
@@ -444,6 +456,17 @@ def run_nested_cv(
                         )
                         total_fits += len(param_dicts) * len(inner) + 1
                         pred_te, proba_te, kind_te = _predict(est, tds.X[te], task)
+                        # OOF 的 y_pred 必须与分类指标用的硬标签同口径（metrics.py：
+                        # 二分类 proba>=0.5、多分类 argmax(proba)）。SVC(probability=True)
+                        # 的 predict() 走 decision 符号，与 proba>=0.5 在个别边界样品上
+                        # 不一致，曾导致「从 oof 重算」对不上 fold_results。
+                        pred_oof_te = pred_te
+                        if task == "classification" and proba_te is not None:
+                            _p = np.asarray(proba_te, dtype=np.float64)
+                            if _p.ndim == 2 and _p.shape[1] == 2:
+                                pred_oof_te = (np.clip(_p[:, 1], 0.0, 1.0) >= 0.5).astype(int)
+                            elif _p.ndim == 2:
+                                pred_oof_te = np.argmax(np.clip(_p, 0.0, 1.0), axis=1).astype(int)
                         pred_tr, proba_tr, kind_tr = _predict(est, tds.X[tr], task)
                         m_te = _score_fold(task, y_te_all, pred_te, proba_te, n_classes, kind_te)
                         m_tr = _score_fold(task, y_tr_all, pred_tr, proba_tr, n_classes, kind_tr)
@@ -506,7 +529,7 @@ def run_nested_cv(
                             "group": groups_te[i],
                             "batch": None if batch_te is None else batch_te[i],
                             "y_true": float(y_all[row_idx]),
-                            "y_pred": float(pred_te[i]),
+                            "y_pred": float(pred_oof_te[i]),
                         }
                         if task == "classification":
                             rec["proba_kind"] = kind_te

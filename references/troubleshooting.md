@@ -144,6 +144,12 @@ xgboost 3.x 的早停只能写在构造器。本包不使用早停，不会触�
 
 默认 `error_score=np.nan` 会吞掉异常。加 `--fail-fast` 让第一个错误直接抛出。
 
+### `E-GATE-001`：审计有 critical，已停止后续 stage
+
+审计发现目标泄漏或「ID 当特征」等 critical 项时，管线在 `audit` 之后立即停止（不再进入 `cv`），
+避免泄漏数据产出 R²≈1.0 的“漂亮”报告。先按 `audit/audit.md` 删掉泄漏列 / ID 列再重跑；
+若确认只是误报、愿意自担风险继续，加 `--allow-critical`（critical 仍会写入报告顶部与 brief 门禁）。
+
 ### `E-CFG-030`：同一个 run 目录被两套配置复用
 
 `prepare()` 每次都会重写 `config.resolved.json`。先跑 `--set models=[pls,pcr]`，
